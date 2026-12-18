@@ -1,5 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
+  BellOff,
   Calendar as CalendarIcon,
   Check,
   ChevronLeft,
@@ -15,6 +17,7 @@ import {
   Printer,
   RefreshCw,
   Save,
+  Send,
   Snowflake,
   Trash2,
   Undo2,
@@ -65,6 +68,10 @@ interface WasteCalendarPageProps {
   onSaveEvents: (events: WasteEvent[], sourceLabel?: string) => Promise<void>;
   onOpenPrintModal: () => void;
   onOpenScreenshotModal?: () => void;
+  notificationsEnabled?: boolean;
+  notificationNotice?: string | null;
+  onToggleNotifications?: () => Promise<void>;
+  onSendFamilyReminder?: (message: string) => Promise<void>;
 }
 
 type WasteSectionKey =
@@ -102,6 +109,10 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
   onSaveEvents,
   onOpenPrintModal,
   onOpenScreenshotModal,
+  notificationsEnabled = false,
+  notificationNotice = null,
+  onToggleNotifications,
+  onSendFamilyReminder,
 }) => {
   const t = useT(lang);
   const isDe = lang === 'de';
@@ -147,6 +158,9 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
   } | null>(null);
 
   const icsInputRef = useRef<HTMLInputElement>(null);
+  const autoFetchedYearsRef = useRef<Set<number>>(new Set());
+  const [sendingReminder, setSendingReminder] = useState(false);
+  const [reminderSentBanner, setReminderSentBanner] = useState(false);
   const apartments = building.apartments;
   const apartmentMap = useMemo(() => {
     const map: Record<string, Apartment> = {};
@@ -521,6 +535,42 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
       });
     } finally {
       setFetchingBurscheid(false);
+    }
+  };
+
+  // Auto-fetch Pastor-Löh-Str. 37 once when Admin views a year still using the generic default schedule
+  useEffect(() => {
+    if (!isAdmin || fetchingBurscheid) return;
+    if (calendarData.sourceLabel !== 'Stadt Burscheid / BAV') return;
+    if (autoFetchedYearsRef.current.has(selectedYear)) return;
+    autoFetchedYearsRef.current.add(selectedYear);
+    handleFetchBurscheid();
+  }, [isAdmin, selectedYear, calendarData.sourceLabel]);
+
+  const handleRemindResponsibleFamily = async () => {
+    if (!onSendFamilyReminder || !currentMonthApt) return;
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const upcoming = events
+      .filter((e) => e.date >= todayIso)
+      .slice(0, 4);
+    const fallbackEvents = upcoming.length > 0 ? upcoming : events.filter((e) => e.date.startsWith(`${selectedYear}-${monthKey}-`)).slice(0, 4);
+    const lines = fallbackEvents
+      .map((e) => {
+        const d = e.date.split('-').reverse().join('.');
+        return `${d}: ${getWasteTypeLabel(e.type, lang)}`;
+      })
+      .join(' · ');
+    const msg = isDe
+      ? `Müllabfuhr-Erinnerung für ${currentMonthApt.name} (${monthNames[selectedMonth - 1]} ${selectedYear}): ${lines || 'Bitte Tonnen rechtzeitig herausstellen.'}`
+      : `${currentMonthApt.name} ailesi için çöp hatırlatması (${monthNames[selectedMonth - 1]} ${selectedYear}): ${lines || 'Lütfen çöp kutularını zamanında çıkarın.'}`;
+    setSendingReminder(true);
+    try {
+      await onSendFamilyReminder(msg);
+      setReminderSentBanner(true);
+      setTimeout(() => setReminderSentBanner(false), 3000);
+    } finally {
+      setSendingReminder(false);
     }
   };
 
@@ -979,6 +1029,24 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
                 {t.screenshotBtn}
               </button>
             )}
+            {onToggleNotifications && (
+              <button
+                type="button"
+                onClick={onToggleNotifications}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 transition-colors ${
+                  notificationsEnabled
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                    : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                {notificationsEnabled ? (
+                  <Bell className="w-3.5 h-3.5 text-emerald-700" />
+                ) : (
+                  <BellOff className="w-3.5 h-3.5 text-slate-500" />
+                )}
+                {notificationsEnabled ? t.notifyEnabledBtn : t.notifyEnableBtn}
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenPrintModal}
@@ -989,6 +1057,12 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
             </button>
           </div>
         </div>
+
+        {notificationNotice && (
+          <div className="px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
+            {notificationNotice}
+          </div>
+        )}
 
         {activePaletteSection === 'wasteHeader' && isAdmin && renderColorModeBar(true)}
 
@@ -1010,7 +1084,7 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
                 ) : (
                   <DownloadCloud className="w-3.5 h-3.5" />
                 )}
-                {t.fetchBurscheid}
+                {t.fetchBurscheidStreet}
               </button>
 
               <input
@@ -1361,6 +1435,27 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
                     </option>
                   ))}
                 </select>
+              )}
+
+              {isAdmin && onSendFamilyReminder && currentMonthApt && (
+                <button
+                  type="button"
+                  disabled={sendingReminder}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleRemindResponsibleFamily();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-amber-600 text-white rounded-lg hover:bg-amber-700 disabled:opacity-50 no-print whitespace-nowrap"
+                >
+                  {sendingReminder ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : reminderSentBanner ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  {reminderSentBanner ? t.notifyRemindSent : t.notifyRemindFamilyBtn}
+                </button>
               )}
 
               {activePaletteSection === 'wasteMonthly' && isAdmin && (

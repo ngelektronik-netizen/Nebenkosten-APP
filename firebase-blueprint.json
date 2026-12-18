@@ -27,6 +27,7 @@
         "settlementMode": { "type": "string", "enum": ["guthaben", "nachzahlung"], "maxLength": 20 },
         "settlementPersonOverrides": { "type": "object", "description": "Optional per-apartment person count overrides for settlement" },
         "settlementItems": { "type": "array", "description": "Annual Guthaben/Nachzahlung rows (max 30)" },
+        "quarterlySettlementModes": { "type": "object", "description": "Optional per-quarter (q1..q4) guthaben/nachzahlung toggle modes" },
         "cellStyles": { "type": "object", "description": "Custom color overrides keyed by cell, row, border, or header ID" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }

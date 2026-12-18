@@ -584,7 +584,7 @@ export const KassePage: React.FC<KassePageProps> = ({
                   <button
                     type="button"
                     onClick={() => openNewForm('in')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors"
                   >
                     <Plus className="w-4 h-4" />
                     {t.kasseAddIn}
@@ -592,10 +592,21 @@ export const KassePage: React.FC<KassePageProps> = ({
                   <button
                     type="button"
                     onClick={() => openNewForm('out')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-rose-600 text-white rounded-lg hover:bg-rose-700 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-rose-600 text-white rounded-lg hover:bg-rose-700 transition-colors"
                   >
                     <Minus className="w-4 h-4" />
                     {t.kasseAddOut}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openNewForm('out');
+                      setTimeout(() => formCameraInputRef.current?.click(), 80);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 transition-colors"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    {t.takePhotoBtn}
                   </button>
                 </>
               )}
@@ -1204,9 +1215,48 @@ export const KassePage: React.FC<KassePageProps> = ({
                                 tableClick(e, `kasse:cell:${entry.id}:date`, entry.date, rowKeys, colKeysFor('date'))
                               }
                               style={{ ...getStyle(`kasse:cell:${entry.id}:date`), ...getBorderStyle('kasseTable') }}
-                              className={`px-4 py-2.5 font-mono-num text-xs whitespace-nowrap border-r border-slate-200 ${cellCursor}`}
+                              className={`px-3 sm:px-4 py-2.5 font-mono-num text-xs whitespace-nowrap border-r border-slate-200 ${cellCursor}`}
                             >
-                              {entry.date.split('-').reverse().join('.')}
+                              <div className="flex items-center gap-1.5">
+                                <span>{entry.date.split('-').reverse().join('.')}</span>
+                                {entry.receiptId && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setViewerTarget(entry);
+                                    }}
+                                    title={de ? 'Rechnung / Beleg öffnen' : 'Fatura fotoğrafını aç'}
+                                    className="sm:hidden inline-flex items-center p-1 rounded bg-emerald-50 border border-emerald-300 text-emerald-700 no-print shrink-0"
+                                  >
+                                    <ImageIcon className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {isAdmin && (
+                                  <button
+                                    type="button"
+                                    disabled={uploadingRowId === entry.id}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      rowUploadEntryRef.current = entry;
+                                      rowCameraInputRef.current?.click();
+                                    }}
+                                    title={de ? 'Beleg fotografieren' : 'Fatura fotoğrafı çek'}
+                                    aria-label={de ? 'Beleg fotografieren' : 'Fatura fotoğrafı çek'}
+                                    className={`sm:hidden inline-flex items-center p-1 rounded border no-print shrink-0 disabled:opacity-50 ${
+                                      entry.receiptId
+                                        ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                                        : 'bg-slate-50 border-slate-300 text-slate-600'
+                                    }`}
+                                  >
+                                    {uploadingRowId === entry.id ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Camera className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                )}
+                              </div>
                             </td>
                             <td
                               onClick={(e) =>
@@ -1650,6 +1700,7 @@ export const KassePage: React.FC<KassePageProps> = ({
         ref={rowCameraInputRef}
         type="file"
         accept="image/*"
+        capture="environment"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];

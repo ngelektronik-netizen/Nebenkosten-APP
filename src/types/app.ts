@@ -51,6 +51,7 @@ export interface NebenkostenYearData {
   settlementMode: SettlementMode;
   settlementPersonOverrides: Record<string, number>;
   settlementItems: CostLineItem[];
+  quarterlySettlementModes?: Record<string, SettlementMode>;
   cellStyles: Record<string, CellStyleOverride>;
 }
 

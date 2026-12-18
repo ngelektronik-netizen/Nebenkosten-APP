@@ -16,6 +16,7 @@ import {
   UserCheck,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   User,
@@ -54,7 +55,7 @@ import {
   createDefaultNebenkostenYear,
   createDefaultWasteCalendarYear,
 } from './lib/defaults';
-import { generateBurscheidScheduleEvents } from './lib/nrwCalendar';
+import { generateBurscheidScheduleEvents, getWasteTypeLabel } from './lib/nrwCalendar';
 import type {
   AccessRequest,
   BuildingConfig,
@@ -144,15 +145,34 @@ export default function App() {
   } | null>(null);
 
   const [lang, setLang] = useState<Lang>(() => {
-    if (typeof window === 'undefined') return 'tr';
-    return localStorage.getItem('app_lang') === 'de' ? 'de' : 'tr';
+    if (typeof window === 'undefined') return 'de';
+    return localStorage.getItem('app_lang_v2') === 'tr' ? 'tr' : 'de';
   });
   const t = useT(lang);
 
   const handleChangeLang = (next: Lang) => {
     setLang(next);
-    localStorage.setItem('app_lang', next);
+    localStorage.setItem('app_lang_v2', next);
   };
+
+  // Waste pickup push notifications & targeted family alert state
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      localStorage.getItem('waste_notify_enabled') === '1' &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    );
+  });
+  const [notificationNotice, setNotificationNotice] = useState<string | null>(null);
+  const [wasteAlert, setWasteAlert] = useState<{
+    isToday: boolean;
+    date: string;
+    labels: string[];
+    responsibleAptId: string;
+    responsibleName: string;
+  } | null>(null);
+  const [wasteAlertDismissed, setWasteAlertDismissed] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('nebenkosten');
   const [availableYears, setAvailableYears] = useState<number[]>([
@@ -565,8 +585,33 @@ export default function App() {
       docRef,
       async (snap) => {
         if (snap.exists()) {
-          setYearData(snap.data() as NebenkostenYearData);
+          const loaded = snap.data() as NebenkostenYearData;
+          setYearData(loaded);
           setDataLoading(false);
+          // Auto-inherit 2026 color combination onto any empty-styled year (Admin only)
+          if (
+            isAdmin &&
+            selectedYear !== 2026 &&
+            Object.keys(loaded.cellStyles || {}).length === 0 &&
+            !seededYearsRef.current.has(`nk_col_${yearKey}`)
+          ) {
+            seededYearsRef.current.add(`nk_col_${yearKey}`);
+            try {
+              const ref2026 = await getDoc(doc(db, 'nebenkostenYears', '2026'));
+              if (ref2026.exists()) {
+                const styles2026 = (ref2026.data() as NebenkostenYearData).cellStyles;
+                if (styles2026 && Object.keys(styles2026).length > 0) {
+                  await updateDoc(docRef, {
+                    cellStyles: styles2026,
+                    updatedAt: serverTimestamp(),
+                    updatedBy: user.uid,
+                  });
+                }
+              }
+            } catch {
+              // non-fatal auto-sync fallback
+            }
+          }
         } else {
           const def = createDefaultNebenkostenYear(selectedYear);
           setYearData(def);
@@ -779,6 +824,136 @@ export default function App() {
     return unsub;
   }, [authReady, user, hasAppAccess]);
 
+  // 6d. Today/Tomorrow Waste Pickup Reminder Check (targeted to responsible family's members + Admin)
+  useEffect(() => {
+    if (!authReady || !user || !hasAppAccess) {
+      setWasteAlert(null);
+      return;
+    }
+    let cancelled = false;
+    const checkUpcomingPickup = async () => {
+      try {
+        const now = new Date();
+        const tomorrow = new Date(now);
+        tomorrow.setDate(now.getDate() + 1);
+        const fmt = (d: Date) =>
+          `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const todayIso = fmt(now);
+        const tomorrowIso = fmt(tomorrow);
+        const curYear = String(now.getFullYear());
+        const curMonth = String(now.getMonth() + 1).padStart(2, '0');
+        const tomYear = String(tomorrow.getFullYear());
+        const tomMonth = String(tomorrow.getMonth() + 1).padStart(2, '0');
+
+        const [calSnap, curMonthSnap] = await Promise.all([
+          getDoc(doc(db, 'wasteCalendarYears', curYear)),
+          getDoc(doc(db, 'wasteCalendarYears', curYear, 'months', curMonth)),
+        ]);
+        if (cancelled || !calSnap.exists()) return;
+
+        const calDoc = calSnap.data() as WasteCalendarYearData;
+        const eventsPool: WasteEvent[] = [];
+        if (curMonthSnap.exists()) {
+          const mData = curMonthSnap.data() as { events?: WasteEvent[] };
+          if (Array.isArray(mData.events)) eventsPool.push(...mData.events);
+        }
+        if (tomYear !== curYear || tomMonth !== curMonth) {
+          const tomSnap = await getDoc(
+            doc(db, 'wasteCalendarYears', tomYear, 'months', tomMonth)
+          );
+          if (tomSnap.exists()) {
+            const tmData = tomSnap.data() as { events?: WasteEvent[] };
+            if (Array.isArray(tmData.events)) eventsPool.push(...tmData.events);
+          }
+        }
+
+        const todayEvents = eventsPool.filter((e) => e.date === todayIso);
+        const tomorrowEvents = eventsPool.filter((e) => e.date === tomorrowIso);
+        const hitEvents = todayEvents.length > 0 ? todayEvents : tomorrowEvents;
+        if (hitEvents.length === 0) {
+          setWasteAlert(null);
+          return;
+        }
+        const isToday = todayEvents.length > 0;
+        const hitDate = isToday ? todayIso : tomorrowIso;
+        const hitMonthKey = hitDate.slice(5, 7);
+        const responsibleAptId = calDoc.monthlyAssignments?.[hitMonthKey] || '';
+        const myAptId = memberRecord?.apartmentId || '';
+
+        // Deliver alert only to the responsible family's members (or Admin)
+        if (!isAdmin && (!responsibleAptId || myAptId !== responsibleAptId)) {
+          setWasteAlert(null);
+          return;
+        }
+
+        const aptObj = building.apartments.find((a) => a.id === responsibleAptId);
+        const responsibleName = aptObj?.name || responsibleAptId || '—';
+        const labels = Array.from(
+          new Set(hitEvents.map((e) => getWasteTypeLabel(e.type, lang)))
+        );
+
+        setWasteAlert({
+          isToday,
+          date: hitDate,
+          labels,
+          responsibleAptId,
+          responsibleName,
+        });
+
+        // Fire native browser Notification once per day when enabled & granted
+        if (
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'granted' &&
+          localStorage.getItem('waste_notify_enabled') === '1'
+        ) {
+          const dedupeKey = `waste_notified_${hitDate}_${isToday ? 't' : 'tm'}`;
+          if (localStorage.getItem(dedupeKey) !== '1') {
+            localStorage.setItem(dedupeKey, '1');
+            new Notification(
+              lang === 'de' ? 'Müllabfuhr-Erinnerung' : 'Çöp Çıkarma Hatırlatması',
+              {
+                body: `${isToday ? t.wasteAlertToday : t.wasteAlertTomorrow} ${labels.join(', ')} — ${t.wasteAlertResponsible} ${responsibleName}`,
+              }
+            );
+          }
+        }
+      } catch {
+        // non-fatal reminder check failure
+      }
+    };
+    checkUpcomingPickup();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, hasAppAccess, isAdmin, memberRecord?.apartmentId, building.apartments, lang]);
+
+  const handleToggleNotifications = async () => {
+    setNotificationNotice(null);
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotificationNotice(t.notifyUnsupported);
+      return;
+    }
+    if (notificationsEnabled) {
+      localStorage.setItem('waste_notify_enabled', '0');
+      setNotificationsEnabled(false);
+      return;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm === 'granted') {
+        localStorage.setItem('waste_notify_enabled', '1');
+        setNotificationsEnabled(true);
+      } else {
+        localStorage.setItem('waste_notify_enabled', '0');
+        setNotificationsEnabled(false);
+        setNotificationNotice(t.notifyUnsupported);
+      }
+    } catch {
+      setNotificationNotice(t.notifyUnsupported);
+    }
+  };
+
   const handleSendInfoMessage = async (text: string) => {
     if (!user || !hasAppAccess) return;
     const cleanText = text.trim().slice(0, 1500);
@@ -953,6 +1128,9 @@ export default function App() {
         settlementMode: next.settlementMode,
         settlementPersonOverrides: next.settlementPersonOverrides,
         settlementItems: next.settlementItems,
+        ...(next.quarterlySettlementModes
+          ? { quarterlySettlementModes: next.quarterlySettlementModes }
+          : {}),
         cellStyles: next.cellStyles,
         updatedAt: serverTimestamp(),
         updatedBy: user.uid,
@@ -1069,6 +1247,9 @@ export default function App() {
         settlementMode: snap.yearData.settlementMode,
         settlementPersonOverrides: snap.yearData.settlementPersonOverrides,
         settlementItems: snap.yearData.settlementItems,
+        ...(snap.yearData.quarterlySettlementModes
+          ? { quarterlySettlementModes: snap.yearData.quarterlySettlementModes }
+          : {}),
         cellStyles: snap.yearData.cellStyles,
         updatedAt: serverTimestamp(),
         updatedBy: user.uid,
@@ -1121,13 +1302,27 @@ export default function App() {
       building.apartments.forEach((a) => {
         personSnap[a.id] = a.persons;
       });
+      let baseColors: Record<string, CellStyleOverride> = JSON.parse(
+        JSON.stringify(yearData.cellStyles || {})
+      );
+      try {
+        const snap2026 = await getDoc(doc(db, 'nebenkostenYears', '2026'));
+        if (snap2026.exists()) {
+          const s2026 = (snap2026.data() as NebenkostenYearData).cellStyles;
+          if (s2026 && Object.keys(s2026).length > 0) {
+            baseColors = JSON.parse(JSON.stringify(s2026));
+          }
+        }
+      } catch {
+        // fallback to current year colors
+      }
       const seededNk: NebenkostenYearData = {
         ...def,
         year: newYear,
         monthlyItems: JSON.parse(JSON.stringify(yearData.monthlyItems)),
         quarterlyItems: JSON.parse(JSON.stringify(yearData.quarterlyItems)),
         settlementPersonOverrides: personSnap,
-        cellStyles: JSON.parse(JSON.stringify(yearData.cellStyles)),
+        cellStyles: baseColors,
       };
       seededYearsRef.current.add(`nk_${yearKey}`);
       await setDoc(nkRef, {
@@ -1163,6 +1358,46 @@ export default function App() {
     }
 
     setSelectedYear(newYear);
+  };
+
+  const handleSync2026ColorsToAllYears = async () => {
+    if (!user || !isAdmin) return;
+    let sourceStyles: Record<string, CellStyleOverride> =
+      selectedYear === 2026 ? yearData.cellStyles || {} : {};
+    try {
+      const snap2026 = await getDoc(doc(db, 'nebenkostenYears', '2026'));
+      if (snap2026.exists()) {
+        const s2026 = (snap2026.data() as NebenkostenYearData).cellStyles;
+        if (s2026 && Object.keys(s2026).length > 0) {
+          sourceStyles = s2026;
+        }
+      }
+    } catch {
+      // use current 2026 state fallback
+    }
+    const targets = availableYears.filter((y) => y !== 2026);
+    for (const yr of targets) {
+      const ref = doc(db, 'nebenkostenYears', String(yr));
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          cellStyles: sourceStyles,
+          updatedAt: serverTimestamp(),
+          updatedBy: user.uid,
+        });
+      } else {
+        const def = createDefaultNebenkostenYear(yr);
+        await setDoc(ref, {
+          ...def,
+          cellStyles: sourceStyles,
+          updatedAt: serverTimestamp(),
+          updatedBy: user.uid,
+        });
+      }
+    }
+    if (selectedYear !== 2026) {
+      setYearData((prev) => ({ ...prev, cellStyles: sourceStyles }));
+    }
   };
 
   // Member request submission
@@ -1467,7 +1702,9 @@ export default function App() {
   if (!authReady || (user && roleLoading)) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="text-sm text-slate-600">Yükleniyor...</div>
+        <div className="text-sm text-slate-600">
+          {lang === 'de' ? 'Wird geladen...' : 'Yükleniyor...'}
+        </div>
       </div>
     );
   }
@@ -1481,13 +1718,17 @@ export default function App() {
         <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 space-y-5">
           <div className="space-y-1.5">
             <p className="text-xs font-medium text-slate-500">
-              Stadt Burscheid · 3 Daireli Konut Yönetimi
+              {lang === 'de'
+                ? 'Stadt Burscheid · 3-Familien-Hausverwaltung'
+                : 'Stadt Burscheid · 3 Daireli Konut Yönetimi'}
             </p>
             <h1 className="text-2xl font-bold text-slate-900">
               Pastor-Löh-Str. 37
             </h1>
             <p className="text-sm text-slate-600">
-              Nebenkosten gider dağılımları ve Müllabfuhrkalender sayfasına erişmek için Google hesabınızla giriş yapın.
+              {lang === 'de'
+                ? 'Melden Sie sich mit Ihrem Google-Konto an, um auf Nebenkostenabrechnung, Müllkalender, Kasse und Info-Chat zuzugreifen.'
+                : 'Nebenkosten gider dağılımları ve Müllabfuhrkalender sayfasına erişmek için Google hesabınızla giriş yapın.'}
             </p>
           </div>
 
@@ -1505,7 +1746,13 @@ export default function App() {
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 transition-colors disabled:opacity-50"
             >
               <ShieldCheck className="w-4 h-4" />
-              {signingIn ? 'Giriş penceresi açılıyor...' : 'İlk Admin Girişi (Yönetici)'}
+              {signingIn
+                ? lang === 'de'
+                  ? 'Anmeldung wird geöffnet...'
+                  : 'Giriş penceresi açılıyor...'
+                : lang === 'de'
+                  ? 'Admin-Anmeldung (Verwalter)'
+                  : 'İlk Admin Girişi (Yönetici)'}
             </button>
 
             <button
@@ -1515,7 +1762,9 @@ export default function App() {
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-slate-100 text-slate-900 rounded-lg hover:bg-slate-200 transition-colors disabled:opacity-50"
             >
               <LogIn className="w-4 h-4" />
-              Üye Girişi / Erişim Talebi
+              {lang === 'de'
+                ? 'Mitglieder-Login / Zugriff anfragen'
+                : 'Üye Girişi / Erişim Talebi'}
             </button>
 
             {inIframe && (
@@ -1525,7 +1774,9 @@ export default function App() {
                 rel="noopener noreferrer"
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 transition-colors"
               >
-                Giriş Penceresi Açılmıyorsa Yeni Sekmede Aç
+                {lang === 'de'
+                  ? 'Falls sich kein Fenster öffnet: in neuem Tab öffnen'
+                  : 'Giriş Penceresi Açılmıyorsa Yeni Sekmede Aç'}
               </a>
             )}
 
@@ -1536,13 +1787,27 @@ export default function App() {
                 onClick={handleRedirectLogin}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50"
               >
-                Alternatif Yönlendirme ile Giriş Yap
+                {lang === 'de'
+                  ? 'Alternativ per Weiterleitung anmelden'
+                  : 'Alternatif Yönlendirme ile Giriş Yap'}
               </button>
             )}
           </div>
 
           <p className="text-xs text-slate-500 leading-relaxed">
-            Admin hesabınız (<strong>ngelektronik@gmail.com</strong> / <strong>ngelektronik@googlemail.com</strong>) ile giriş yaptığınızda doğrudan tam yetkiyle açılır ve kendi parolanızı belirleyebilirsiniz. Diğer üyeler talep göndererek onay bekler.
+            {lang === 'de' ? (
+              <>
+                Das Admin-Konto (<strong>ngelektronik@gmail.com</strong> /{' '}
+                <strong>ngelektronik@googlemail.com</strong>) erhält sofort vollen
+                Zugriff. Weitere Mitglieder senden eine Anfrage und warten auf Freigabe.
+              </>
+            ) : (
+              <>
+                Admin hesabınız (<strong>ngelektronik@gmail.com</strong> /{' '}
+                <strong>ngelektronik@googlemail.com</strong>) ile giriş yaptığınızda
+                doğrudan tam yetkiyle açılır. Diğer üyeler talep göndererek onay bekler.
+              </>
+            )}
           </p>
         </div>
       </div>
@@ -2171,6 +2436,37 @@ export default function App() {
         </nav>
       </header>
 
+      {/* Targeted Waste Pickup Day Alert Banner (Responsible Family + Admin) */}
+      {wasteAlert && !wasteAlertDismissed && (
+        <div className="bg-emerald-50 border-b border-emerald-300 px-3 sm:px-6 py-2.5 no-print">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
+            <button
+              type="button"
+              onClick={() => setActiveTab('waste')}
+              className="flex items-center gap-2 text-left"
+            >
+              <Bell className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>
+                <strong>
+                  {wasteAlert.isToday ? t.wasteAlertToday : t.wasteAlertTomorrow}
+                </strong>{' '}
+                {wasteAlert.labels.join(', ')} ({wasteAlert.date.split('-').reverse().join('.')}) ·{' '}
+                {t.wasteAlertResponsible}{' '}
+                <strong>{wasteAlert.responsibleName}</strong>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setWasteAlertDismissed(true)}
+              className="p-1 text-emerald-800 hover:bg-emerald-100 rounded"
+              aria-label="Schließen"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Admin Live Notification Banner when new member requests arrive */}
       {isAdmin && pendingRequests.length > 0 && activeTab !== 'members' && (
         <div className="bg-amber-50 border-b border-amber-200 px-6 py-2.5 no-print">
@@ -2277,7 +2573,7 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 min-w-0 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4">
+      <main className="flex-1 min-w-0 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-24 md:pb-6 space-y-4">
         {dataError && (
           <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800">
             <strong>Veritabanı Hatası:</strong> {dataError}
@@ -2325,6 +2621,7 @@ export default function App() {
                 kasse: false,
               })
             }
+            onSync2026Colors={isAdmin ? handleSync2026ColorsToAllYears : undefined}
           />
         ) : activeTab === 'waste' ? (
           <WasteCalendarPage
@@ -2343,6 +2640,10 @@ export default function App() {
             onChangeMonth={setSelectedMonth}
             onSaveCalendarData={handleSaveCalendarData}
             onSaveEvents={handleSaveWasteEvents}
+            notificationsEnabled={notificationsEnabled}
+            notificationNotice={notificationNotice}
+            onToggleNotifications={handleToggleNotifications}
+            onSendFamilyReminder={isAdmin ? handleSendInfoMessage : undefined}
             onOpenPrintModal={() =>
               openExportModal('print', {
                 monthly: false,
@@ -2448,6 +2749,47 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Fixed Mobile Bottom Navigation Bar — Always visible in portrait & landscape */}
+      <nav
+        aria-label="Mobil Menü"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-white/95 backdrop-blur border-t border-slate-300 shadow-[0_-4px_16px_rgba(15,23,42,0.1)] no-print pb-[max(0.45rem,env(safe-area-inset-bottom))]"
+        style={getAppStyle('app:nav')}
+      >
+        <div className="grid grid-cols-5 gap-1 px-1.5 pt-1.5">
+          {(
+            [
+              { id: 'nebenkosten', label: t.navNebenkosten, Icon: Receipt },
+              { id: 'waste', label: t.navWaste, Icon: Calendar },
+              { id: 'kasse', label: t.navKasse, Icon: Wallet },
+              { id: 'info', label: t.navInfo, Icon: MessageSquare },
+              { id: 'members', label: t.navMembers, Icon: Users },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-0.5 rounded-lg text-[10px] font-semibold leading-tight transition-colors min-w-0 ${
+                  active
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate max-w-full">{label}</span>
+                {id === 'members' && isAdmin && pendingRequests.length > 0 && (
+                  <span className="absolute top-0.5 right-1 inline-flex items-center justify-center min-w-[14px] h-[14px] px-1 rounded-full bg-amber-600 text-white text-[9px] font-bold leading-none">
+                    {pendingRequests.length}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
       {showPrintModal && (
         <PrintModal

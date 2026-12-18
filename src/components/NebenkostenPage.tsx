@@ -55,6 +55,7 @@ interface NebenkostenPageProps {
   onSaveYearData: (next: NebenkostenYearData) => Promise<void>;
   onOpenPrintModal: () => void;
   onOpenScreenshotModal?: () => void;
+  onSync2026Colors?: () => Promise<void>;
 }
 
 type SectionKey =
@@ -99,6 +100,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
   onSaveYearData,
   onOpenPrintModal,
   onOpenScreenshotModal,
+  onSync2026Colors,
 }) => {
   const t = useT(lang);
 
@@ -136,6 +138,8 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
   const [inlineEdit, setInlineEdit] = useState<InlineEditTarget | null>(null);
   const [savingAll, setSavingAll] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
+  const [syncingColors, setSyncingColors] = useState(false);
+  const [syncColorsMsg, setSyncColorsMsg] = useState(false);
 
   // New year modal
   const [showAddYear, setShowAddYear] = useState(false);
@@ -195,14 +199,51 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
 
   const handleSettlementTypeChange = async (
     itemId: string,
-    nextType: SettlementMode
+    nextType: SettlementMode,
+    section: 'monthly' | 'quarterly' | 'settlement' = 'settlement'
   ) => {
-    const nextItems = yearData.settlementItems.map((it) =>
+    const listKey =
+      section === 'monthly'
+        ? 'monthlyItems'
+        : section === 'quarterly'
+          ? 'quarterlyItems'
+          : 'settlementItems';
+    const nextItems = yearData[listKey].map((it) =>
       it.id === itemId ? { ...it, settlementType: nextType } : it
     );
     await onSaveYearData({
       ...yearData,
-      settlementItems: nextItems,
+      [listKey]: nextItems,
+    });
+  };
+
+  const getQuarterSettlementMode = (qKey: 'q1' | 'q2' | 'q3' | 'q4'): SettlementMode =>
+    yearData.quarterlySettlementModes?.[qKey] ?? yearData.settlementMode ?? 'guthaben';
+
+  const handleQuarterSettlementModeChange = async (
+    qKey: 'q1' | 'q2' | 'q3' | 'q4',
+    nextType: SettlementMode
+  ) => {
+    if (!isAdmin) return;
+    await onSaveYearData({
+      ...yearData,
+      quarterlySettlementModes: {
+        ...(yearData.quarterlySettlementModes || {}),
+        [qKey]: nextType,
+      },
+    });
+  };
+
+  const handleAllQuartersSettlementMode = async (nextType: SettlementMode) => {
+    if (!isAdmin) return;
+    await onSaveYearData({
+      ...yearData,
+      quarterlySettlementModes: {
+        q1: nextType,
+        q2: nextType,
+        q3: nextType,
+        q4: nextType,
+      },
     });
   };
 
@@ -600,9 +641,15 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
     };
 
     if (res.documentType === 'monthly_abschlag') {
-      nextYearData.monthlyItems = matchByCategory(nextYearData.monthlyItems);
+      nextYearData.monthlyItems = matchByCategory(
+        nextYearData.monthlyItems,
+        yearData.settlementMode
+      );
     } else if (res.documentType === 'quarterly') {
-      nextYearData.quarterlyItems = matchByCategory(nextYearData.quarterlyItems);
+      nextYearData.quarterlyItems = matchByCategory(
+        nextYearData.quarterlyItems,
+        yearData.settlementMode
+      );
     } else {
       const mode: SettlementMode =
         res.documentType === 'nachzahlung' ? 'nachzahlung' : 'guthaben';
@@ -878,9 +925,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                       label: '',
                       amount: 0,
                       distributionKey: 'daire',
-                      ...(section === 'settlement'
-                        ? { settlementType: yearData.settlementMode }
-                        : {}),
+                      settlementType: yearData.settlementMode,
                     },
                   });
                 }}
@@ -1196,6 +1241,38 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <span className="inline-flex items-center gap-1.5 font-medium">
                             <span>{displayLabel}</span>
+                            {isAdmin && !isColorActive && (
+                              <button
+                                type="button"
+                                disabled={uploadingReceiptItemId === item.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  pendingRowUploadRef.current = { section, item };
+                                  rowCameraInputRef.current?.click();
+                                }}
+                                title={
+                                  lang === 'de'
+                                    ? 'Rechnung fotografieren'
+                                    : 'Fatura fotoğrafı çek'
+                                }
+                                aria-label={
+                                  lang === 'de'
+                                    ? 'Rechnung fotografieren'
+                                    : 'Fatura fotoğrafı çek'
+                                }
+                                className={`inline-flex items-center p-1 rounded border no-print shrink-0 transition-colors disabled:opacity-50 ${
+                                  item.receiptId
+                                    ? 'bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100'
+                                    : 'bg-slate-50 border-slate-300 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                                }`}
+                              >
+                                {uploadingReceiptItemId === item.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Camera className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
                             {item.receiptId && (
                               <button
                                 type="button"
@@ -1215,7 +1292,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                               </button>
                             )}
                           </span>
-                          {isSettlement && (
+                          {(isSettlement || Boolean(item.settlementType)) && (
                             isAdmin && !isColorActive ? (
                               <div
                                 className="inline-flex items-center bg-slate-100 border border-slate-300 rounded-md p-0.5 text-[10px] shrink-0"
@@ -1223,7 +1300,9 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                               >
                                 <button
                                   type="button"
-                                  onClick={() => handleSettlementTypeChange(item.id, 'guthaben')}
+                                  onClick={() =>
+                                    handleSettlementTypeChange(item.id, 'guthaben', section)
+                                  }
                                   className={`px-1.5 py-0.5 rounded font-semibold transition-colors ${
                                     rowMode === 'guthaben'
                                       ? 'bg-emerald-600 text-white'
@@ -1234,7 +1313,9 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleSettlementTypeChange(item.id, 'nachzahlung')}
+                                  onClick={() =>
+                                    handleSettlementTypeChange(item.id, 'nachzahlung', section)
+                                  }
                                   className={`px-1.5 py-0.5 rounded font-semibold transition-colors ${
                                     rowMode === 'nachzahlung'
                                       ? 'bg-rose-600 text-white'
@@ -1962,11 +2043,38 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
               <button
                 type="button"
                 onClick={() => setShowScanner(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 whitespace-nowrap shrink-0"
               >
                 <Camera className="w-3.5 h-3.5" />
                 {t.scanInvoice}
               </button>
+
+              {onSync2026Colors && (
+                <button
+                  type="button"
+                  disabled={syncingColors}
+                  onClick={async () => {
+                    setSyncingColors(true);
+                    try {
+                      await onSync2026Colors();
+                      setSyncColorsMsg(true);
+                      setTimeout(() => setSyncColorsMsg(false), 3000);
+                    } finally {
+                      setSyncingColors(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-amber-50 border border-amber-300 text-amber-900 rounded-lg hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {syncingColors ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : syncColorsMsg ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                  ) : (
+                    <Palette className="w-3.5 h-3.5" />
+                  )}
+                  {syncColorsMsg ? t.sync2026ColorsDone : t.sync2026Colors}
+                </button>
+              )}
             </>
           )}
 
@@ -2343,7 +2451,18 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
         true
       )}
 
-      {/* 3B. Quarterly Payment Breakdown (Q1-Q4) */}
+      {/* 3. Annual Guthaben / Nachzahlung */}
+      {renderCostTable(
+        'settlement',
+        `${t.settlementTitleGuthaben} / ${t.settlementTitleNachzahlung} · ${t.yearLabel} ${selectedYear}`,
+        `${t.settlementTitleGuthaben} (+) / ${t.settlementTitleNachzahlung} (−)`,
+        settlementCalc,
+        false,
+        settlementPersonsMap,
+        totalSettlementPersons
+      )}
+
+      {/* 4. Quarterly 3-Month Guthaben / Nachzahlung (moved below annual Nachzahlung) */}
       <section
         className="bg-white border border-slate-200 rounded-xl overflow-hidden"
         style={getBorderStyle('quartalzahl')}
@@ -2357,7 +2476,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
               `${t.quartalZahlTitle} · ${t.headerTargetSuffix}`
             )
           }
-          className={`px-5 py-3.5 border-b border-slate-200 flex items-center justify-between ${
+          className={`px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 ${
             activePaletteSection === 'quartalzahl'
               ? 'cursor-pointer ring-1 ring-inset ring-amber-400'
               : ''
@@ -2376,7 +2495,46 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
             </h2>
             <span className="text-xs opacity-85">{t.quartalZahlSubtitle}</span>
           </div>
-          <div className="flex items-center gap-2 no-print">
+          <div className="flex flex-wrap items-center gap-2 no-print">
+            {isAdmin && (
+              <div className="flex items-center bg-white/95 border border-slate-300 rounded-lg p-0.5 text-xs">
+                <span className="hidden sm:inline px-1.5 text-[10px] font-medium text-slate-500">
+                  {t.settlementAllLabel}
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAllQuartersSettlementMode('guthaben');
+                  }}
+                  className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                    (['q1', 'q2', 'q3', 'q4'] as const).every(
+                      (k) => getQuarterSettlementMode(k) === 'guthaben'
+                    )
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {t.settlementTitleGuthaben}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAllQuartersSettlementMode('nachzahlung');
+                  }}
+                  className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                    (['q1', 'q2', 'q3', 'q4'] as const).every(
+                      (k) => getQuarterSettlementMode(k) === 'nachzahlung'
+                    )
+                      ? 'bg-rose-600 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {t.settlementTitleNachzahlung}
+                </button>
+              </div>
+            )}
             {activePaletteSection === 'quartalzahl' && isAdmin && (
               <button
                 type="button"
@@ -2400,6 +2558,27 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
         {activePaletteSection === 'quartalzahl' && isAdmin && renderColorModeBar()}
 
         {(() => {
+          const quarterKeys = ['q1', 'q2', 'q3', 'q4'] as const;
+          const quarterTotalSigned =
+            Math.round(
+              quarterKeys.reduce((sum, qk) => {
+                const mode = getQuarterSettlementMode(qk);
+                const sign = mode === 'nachzahlung' ? -1 : 1;
+                return sum + (quarterlyCalc.totalAmount / 4) * sign;
+              }, 0) * 100
+            ) / 100;
+          const quarterAptSigned: Record<string, number> = {};
+          apartments.forEach((apt) => {
+            const base = (quarterlyCalc.apartmentTotals[apt.id] ?? 0) / 4;
+            quarterAptSigned[apt.id] =
+              Math.round(
+                quarterKeys.reduce((sum, qk) => {
+                  const sign = getQuarterSettlementMode(qk) === 'nachzahlung' ? -1 : 1;
+                  return sum + base * sign;
+                }, 0) * 100
+              ) / 100;
+          });
+
           const getQzRowKeys = (
             rowId: 'th' | 'q1' | 'q2' | 'q3' | 'q4' | 'summary'
           ): string[] => {
@@ -2430,275 +2609,374 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
           };
 
           return (
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm border-collapse">
-            <thead>
-              <tr
-                className="bg-slate-50 text-slate-600 text-xs border-b border-slate-200"
-                style={getBorderStyle('quartalzahl')}
-              >
-                <th
-                  onClick={(e) =>
-                    handleStyleTargetClick(
-                      e,
-                      'quartalzahl',
-                      'cell:quartalzahl:th:quarter',
-                      `${t.quartalZahlTitle} · ${t.quarterLabel}`,
-                      getQzRowKeys('th'),
-                      getQzColKeys('label')
-                    )
-                  }
-                  className={`text-left font-semibold px-4 py-2.5 border-r border-slate-200 ${
-                    activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
-                  }`}
-                  style={{
-                    ...getStyle('cell:quartalzahl:th:quarter'),
-                    ...getBorderStyle('quartalzahl'),
-                  }}
-                >
-                  {t.quarterLabel}
-                </th>
-                <th
-                  onClick={(e) =>
-                    handleStyleTargetClick(
-                      e,
-                      'quartalzahl',
-                      'cell:quartalzahl:th:total',
-                      `${t.quartalZahlTitle} · ${t.total}`,
-                      getQzRowKeys('th'),
-                      getQzColKeys('total')
-                    )
-                  }
-                  className={`text-right font-semibold px-4 py-2.5 border-r border-slate-200 ${
-                    activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
-                  }`}
-                  style={{
-                    ...getStyle('cell:quartalzahl:th:total'),
-                    ...getBorderStyle('quartalzahl'),
-                  }}
-                >
-                  {t.total}
-                </th>
-                {apartments.map((apt) => (
-                  <th
-                    key={apt.id}
-                    onClick={(e) =>
-                      handleStyleTargetClick(
-                        e,
-                        'quartalzahl',
-                        `cell:quartalzahl:th:${apt.id}`,
-                        `${t.quartalZahlTitle} · ${apt.name}`,
-                        getQzRowKeys('th'),
-                        getQzColKeys(apt.id)
-                      )
-                    }
-                    className={`text-right font-semibold px-4 py-2.5 border-r last:border-r-0 border-slate-200 ${
-                      activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
-                    }`}
-                    style={{
-                      ...getStyle(`cell:quartalzahl:th:${apt.id}`),
-                      ...getBorderStyle('quartalzahl'),
-                    }}
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm border-collapse">
+                <thead>
+                  <tr
+                    className="bg-slate-50 text-slate-600 text-xs border-b border-slate-200"
+                    style={getBorderStyle('quartalzahl')}
                   >
-                    {apt.name}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {[1, 2, 3, 4].map((q) => {
-                const qKey = `q${q}` as 'q1' | 'q2' | 'q3' | 'q4';
-                return (
-                <tr
-                  key={q}
-                  onClick={(e) =>
-                    handleStyleTargetClick(
-                      e,
-                      'quartalzahl',
-                      `row:quartalzahl:${qKey}`,
-                      `${q}. ${t.quarterLabel} · ${t.rowTargetSuffix}`,
-                      getQzRowKeys(qKey)
-                    )
-                  }
-                  className={`border-b border-slate-200 ${
-                    activePaletteSection === 'quartalzahl' ? 'cursor-pointer' : ''
-                  }`}
-                  style={{
-                    ...getStyle(`row:quartalzahl:${qKey}`),
-                    ...getBorderStyle('quartalzahl'),
-                  }}
-                >
-                  <td
-                    onClick={(e) =>
-                      handleStyleTargetClick(
-                        e,
-                        'quartalzahl',
-                        `cell:quartalzahl:${qKey}:label`,
-                        `${q}. ${t.quarterLabel} · ${t.cellTargetSuffix}`,
-                        getQzRowKeys(qKey),
-                        getQzColKeys('label')
-                      )
-                    }
-                    className={`px-4 py-2.5 font-medium border-r border-slate-200 ${
-                      activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
-                    }`}
-                    style={{
-                      ...getStyle(`cell:quartalzahl:${qKey}:label`),
-                      ...getBorderStyle('quartalzahl'),
-                    }}
-                  >
-                    {q}. {t.quarterLabel} ({t.quarterMonths[q - 1]})
-                  </td>
-                  <td
-                    onClick={(e) =>
-                      handleStyleTargetClick(
-                        e,
-                        'quartalzahl',
-                        `cell:quartalzahl:${qKey}:total`,
-                        `${q}. ${t.quarterLabel} · ${t.total}`,
-                        getQzRowKeys(qKey),
-                        getQzColKeys('total')
-                      )
-                    }
-                    className={`px-4 py-2.5 text-right font-mono-num border-r border-slate-200 ${
-                      activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
-                    }`}
-                    style={{
-                      ...getStyle(`cell:quartalzahl:${qKey}:total`),
-                      ...getBorderStyle('quartalzahl'),
-                    }}
-                  >
-                    {formatEur(quarterlyCalc.totalAmount / 4)}
-                  </td>
-                  {apartments.map((apt) => (
-                    <td
-                      key={apt.id}
+                    <th
                       onClick={(e) =>
                         handleStyleTargetClick(
                           e,
                           'quartalzahl',
-                          `cell:quartalzahl:${qKey}:${apt.id}`,
-                          `${q}. ${t.quarterLabel} · ${apt.name}`,
-                          getQzRowKeys(qKey),
-                          getQzColKeys(apt.id)
+                          'cell:quartalzahl:th:quarter',
+                          `${t.quartalZahlTitle} · ${t.quarterLabel}`,
+                          getQzRowKeys('th'),
+                          getQzColKeys('label')
                         )
                       }
-                      className={`px-4 py-2.5 text-right font-mono-num border-r last:border-r-0 border-slate-200 ${
+                      className={`text-left font-semibold px-4 py-2.5 border-r border-slate-200 ${
                         activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
                       }`}
                       style={{
-                        ...getStyle(`cell:quartalzahl:${qKey}:${apt.id}`),
+                        ...getStyle('cell:quartalzahl:th:quarter'),
                         ...getBorderStyle('quartalzahl'),
                       }}
                     >
-                      {formatEur((quarterlyCalc.apartmentTotals[apt.id] ?? 0) / 4)}
-                    </td>
-                  ))}
-                </tr>
-                );
-              })}
-              <tr
-                onClick={(e) =>
-                  handleStyleTargetClick(
-                    e,
-                    'quartalzahl',
-                    'row:quartalzahl:summary',
-                    `${t.quartalZahlTitle} · ${t.sumLabel}`,
-                    getQzRowKeys('summary')
-                  )
-                }
-                className={`bg-slate-100 font-semibold text-slate-900 ${
-                  activePaletteSection === 'quartalzahl' ? 'cursor-pointer' : ''
-                }`}
-                style={{
-                  ...getStyle('row:quartalzahl:summary'),
-                  ...getBorderStyle('quartalzahl'),
-                }}
-              >
-                <td
-                  onClick={(e) =>
-                    handleStyleTargetClick(
-                      e,
-                      'quartalzahl',
-                      'cell:quartalzahl:summary:label',
-                      `${t.quartalZahlTitle} · ${t.sumLabel}`,
-                      getQzRowKeys('summary'),
-                      getQzColKeys('label')
-                    )
-                  }
-                  className={`px-4 py-3 border-r border-slate-200 ${
-                    activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
-                  }`}
-                  style={{
-                    ...getStyle('cell:quartalzahl:summary:label'),
-                    ...getBorderStyle('quartalzahl'),
-                  }}
-                >
-                  {t.sumLabel}
-                </td>
-                <td
-                  onClick={(e) =>
-                    handleStyleTargetClick(
-                      e,
-                      'quartalzahl',
-                      'cell:quartalzahl:summary:total',
-                      `${t.quartalZahlTitle} · ${t.sumLabel} (${t.total})`,
-                      getQzRowKeys('summary'),
-                      getQzColKeys('total')
-                    )
-                  }
-                  className={`px-4 py-3 text-right font-mono-num border-r border-slate-200 ${
-                    activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
-                  }`}
-                  style={{
-                    ...getStyle('cell:quartalzahl:summary:total'),
-                    ...getBorderStyle('quartalzahl'),
-                  }}
-                >
-                  {formatEur(quarterlyCalc.totalAmount)}
-                </td>
-                {apartments.map((apt) => (
-                  <td
-                    key={apt.id}
+                      {t.quarterLabel}
+                    </th>
+                    <th
+                      onClick={(e) =>
+                        handleStyleTargetClick(
+                          e,
+                          'quartalzahl',
+                          'cell:quartalzahl:th:total',
+                          `${t.quartalZahlTitle} · ${t.total}`,
+                          getQzRowKeys('th'),
+                          getQzColKeys('total')
+                        )
+                      }
+                      className={`text-right font-semibold px-4 py-2.5 border-r border-slate-200 ${
+                        activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                      }`}
+                      style={{
+                        ...getStyle('cell:quartalzahl:th:total'),
+                        ...getBorderStyle('quartalzahl'),
+                      }}
+                    >
+                      {t.total}
+                    </th>
+                    {apartments.map((apt) => (
+                      <th
+                        key={apt.id}
+                        onClick={(e) =>
+                          handleStyleTargetClick(
+                            e,
+                            'quartalzahl',
+                            `cell:quartalzahl:th:${apt.id}`,
+                            `${t.quartalZahlTitle} · ${apt.name}`,
+                            getQzRowKeys('th'),
+                            getQzColKeys(apt.id)
+                          )
+                        }
+                        className={`text-right font-semibold px-4 py-2.5 border-r last:border-r-0 border-slate-200 ${
+                          activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                        }`}
+                        style={{
+                          ...getStyle(`cell:quartalzahl:th:${apt.id}`),
+                          ...getBorderStyle('quartalzahl'),
+                        }}
+                      >
+                        {apt.name}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {[1, 2, 3, 4].map((q) => {
+                    const qKey = `q${q}` as 'q1' | 'q2' | 'q3' | 'q4';
+                    const qMode = getQuarterSettlementMode(qKey);
+                    const qSign = qMode === 'nachzahlung' ? -1 : 1;
+                    const qRowTotal = (quarterlyCalc.totalAmount / 4) * qSign;
+                    const isColorActive = activePaletteSection === 'quartalzahl';
+                    return (
+                      <tr
+                        key={q}
+                        onClick={(e) =>
+                          handleStyleTargetClick(
+                            e,
+                            'quartalzahl',
+                            `row:quartalzahl:${qKey}`,
+                            `${q}. ${t.quarterLabel} · ${t.rowTargetSuffix}`,
+                            getQzRowKeys(qKey)
+                          )
+                        }
+                        className={`border-b border-slate-200 ${
+                          isColorActive ? 'cursor-pointer' : ''
+                        }`}
+                        style={{
+                          ...getStyle(`row:quartalzahl:${qKey}`),
+                          ...getBorderStyle('quartalzahl'),
+                        }}
+                      >
+                        <td
+                          onClick={(e) =>
+                            handleStyleTargetClick(
+                              e,
+                              'quartalzahl',
+                              `cell:quartalzahl:${qKey}:label`,
+                              `${q}. ${t.quarterLabel} · ${t.cellTargetSuffix}`,
+                              getQzRowKeys(qKey),
+                              getQzColKeys('label')
+                            )
+                          }
+                          className={`px-4 py-2.5 font-medium border-r border-slate-200 min-w-[230px] ${
+                            isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                          }`}
+                          style={{
+                            ...getStyle(`cell:quartalzahl:${qKey}:label`),
+                            ...getBorderStyle('quartalzahl'),
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span>
+                              {q}. {t.quarterLabel} ({t.quarterMonths[q - 1]})
+                            </span>
+                            {isAdmin && !isColorActive ? (
+                              <div
+                                className="inline-flex items-center bg-slate-100 border border-slate-300 rounded-md p-0.5 text-[10px] shrink-0"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleQuarterSettlementModeChange(qKey, 'guthaben')
+                                  }
+                                  className={`px-1.5 py-0.5 rounded font-semibold transition-colors ${
+                                    qMode === 'guthaben'
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'text-slate-600 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {t.settlementTitleGuthaben}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleQuarterSettlementModeChange(qKey, 'nachzahlung')
+                                  }
+                                  className={`px-1.5 py-0.5 rounded font-semibold transition-colors ${
+                                    qMode === 'nachzahlung'
+                                      ? 'bg-rose-600 text-white'
+                                      : 'text-slate-600 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {t.settlementTitleNachzahlung}
+                                </button>
+                              </div>
+                            ) : (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                                  qMode === 'guthaben'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {qMode === 'guthaben'
+                                  ? t.settlementTitleGuthaben
+                                  : t.settlementTitleNachzahlung}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td
+                          onClick={(e) =>
+                            handleStyleTargetClick(
+                              e,
+                              'quartalzahl',
+                              `cell:quartalzahl:${qKey}:total`,
+                              `${q}. ${t.quarterLabel} · ${t.total}`,
+                              getQzRowKeys(qKey),
+                              getQzColKeys('total')
+                            )
+                          }
+                          className={`px-4 py-2.5 text-right font-mono-num font-semibold border-r border-slate-200 ${
+                            isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                          } ${
+                            !yearData.cellStyles[`cell:quartalzahl:${qKey}:total`]?.text
+                              ? qMode === 'guthaben'
+                                ? 'text-emerald-700'
+                                : 'text-rose-700'
+                              : ''
+                          }`}
+                          style={{
+                            ...getStyle(`cell:quartalzahl:${qKey}:total`),
+                            ...getBorderStyle('quartalzahl'),
+                          }}
+                        >
+                          {formatSignedEur(qRowTotal)}
+                        </td>
+                        {apartments.map((apt) => {
+                          const aptVal =
+                            ((quarterlyCalc.apartmentTotals[apt.id] ?? 0) / 4) * qSign;
+                          return (
+                            <td
+                              key={apt.id}
+                              onClick={(e) =>
+                                handleStyleTargetClick(
+                                  e,
+                                  'quartalzahl',
+                                  `cell:quartalzahl:${qKey}:${apt.id}`,
+                                  `${q}. ${t.quarterLabel} · ${apt.name}`,
+                                  getQzRowKeys(qKey),
+                                  getQzColKeys(apt.id)
+                                )
+                              }
+                              className={`px-4 py-2.5 text-right font-mono-num border-r last:border-r-0 border-slate-200 ${
+                                isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                              } ${
+                                !yearData.cellStyles[`cell:quartalzahl:${qKey}:${apt.id}`]?.text
+                                  ? qMode === 'guthaben'
+                                    ? 'text-emerald-700'
+                                    : 'text-rose-700'
+                                  : ''
+                              }`}
+                              style={{
+                                ...getStyle(`cell:quartalzahl:${qKey}:${apt.id}`),
+                                ...getBorderStyle('quartalzahl'),
+                              }}
+                            >
+                              {formatSignedEur(aptVal)}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                  <tr
                     onClick={(e) =>
                       handleStyleTargetClick(
                         e,
                         'quartalzahl',
-                        `cell:quartalzahl:summary:${apt.id}`,
-                        `${t.quartalZahlTitle} · ${t.sumLabel} (${apt.name})`,
-                        getQzRowKeys('summary'),
-                        getQzColKeys(apt.id)
+                        'row:quartalzahl:summary',
+                        `${t.quartalZahlTitle} · ${t.sumLabel}`,
+                        getQzRowKeys('summary')
                       )
                     }
-                    className={`px-4 py-3 text-right font-mono-num border-r last:border-r-0 border-slate-200 ${
-                      activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                    className={`bg-slate-100 font-semibold text-slate-900 ${
+                      activePaletteSection === 'quartalzahl' ? 'cursor-pointer' : ''
                     }`}
                     style={{
-                      ...getStyle(`cell:quartalzahl:summary:${apt.id}`),
+                      ...getStyle('row:quartalzahl:summary'),
                       ...getBorderStyle('quartalzahl'),
                     }}
                   >
-                    {formatEur(quarterlyCalc.apartmentTotals[apt.id] ?? 0)}
-                  </td>
-                ))}
-              </tr>
-            </tbody>
-          </table>
-        </div>
+                    <td
+                      onClick={(e) =>
+                        handleStyleTargetClick(
+                          e,
+                          'quartalzahl',
+                          'cell:quartalzahl:summary:label',
+                          `${t.quartalZahlTitle} · ${t.sumLabel}`,
+                          getQzRowKeys('summary'),
+                          getQzColKeys('label')
+                        )
+                      }
+                      className={`px-4 py-3 border-r border-slate-200 ${
+                        activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                      }`}
+                      style={{
+                        ...getStyle('cell:quartalzahl:summary:label'),
+                        ...getBorderStyle('quartalzahl'),
+                      }}
+                    >
+                      {t.sumLabel}
+                    </td>
+                    <td
+                      onClick={(e) =>
+                        handleStyleTargetClick(
+                          e,
+                          'quartalzahl',
+                          'cell:quartalzahl:summary:total',
+                          `${t.quartalZahlTitle} · ${t.sumLabel} (${t.total})`,
+                          getQzRowKeys('summary'),
+                          getQzColKeys('total')
+                        )
+                      }
+                      className={`px-4 py-3 text-right font-mono-num border-r border-slate-200 ${
+                        activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                      }`}
+                      style={{
+                        ...getStyle('cell:quartalzahl:summary:total'),
+                        ...getBorderStyle('quartalzahl'),
+                      }}
+                    >
+                      <div
+                        className={
+                          !yearData.cellStyles['cell:quartalzahl:summary:total']?.text
+                            ? quarterTotalSigned > 0.004
+                              ? 'text-emerald-700'
+                              : quarterTotalSigned < -0.004
+                                ? 'text-rose-700'
+                                : 'text-slate-700'
+                            : ''
+                        }
+                      >
+                        {formatSignedEur(quarterTotalSigned)}
+                      </div>
+                      <div className="text-[10px] font-medium opacity-85">
+                        {quarterTotalSigned > 0.004
+                          ? t.settlementTitleGuthaben
+                          : quarterTotalSigned < -0.004
+                            ? t.settlementTitleNachzahlung
+                            : t.settlementBalanced}
+                      </div>
+                    </td>
+                    {apartments.map((apt) => {
+                      const val = quarterAptSigned[apt.id] ?? 0;
+                      return (
+                        <td
+                          key={apt.id}
+                          onClick={(e) =>
+                            handleStyleTargetClick(
+                              e,
+                              'quartalzahl',
+                              `cell:quartalzahl:summary:${apt.id}`,
+                              `${t.quartalZahlTitle} · ${t.sumLabel} (${apt.name})`,
+                              getQzRowKeys('summary'),
+                              getQzColKeys(apt.id)
+                            )
+                          }
+                          className={`px-4 py-3 text-right font-mono-num border-r last:border-r-0 border-slate-200 ${
+                            activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                          }`}
+                          style={{
+                            ...getStyle(`cell:quartalzahl:summary:${apt.id}`),
+                            ...getBorderStyle('quartalzahl'),
+                          }}
+                        >
+                          <div
+                            className={
+                              !yearData.cellStyles[`cell:quartalzahl:summary:${apt.id}`]?.text
+                                ? val > 0.004
+                                  ? 'text-emerald-700'
+                                  : val < -0.004
+                                    ? 'text-rose-700'
+                                    : 'text-slate-700'
+                                : ''
+                            }
+                          >
+                            {formatSignedEur(val)}
+                          </div>
+                          <div className="text-[10px] font-medium opacity-85">
+                            {val > 0.004
+                              ? t.settlementTitleGuthaben
+                              : val < -0.004
+                                ? t.settlementTitleNachzahlung
+                                : t.settlementBalanced}
+                          </div>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           );
         })()}
       </section>
-
-      {/* 4. Guthaben / Nachzahlung */}
-      {renderCostTable(
-        'settlement',
-        `${t.settlementTitleGuthaben} / ${t.settlementTitleNachzahlung} · ${t.yearLabel} ${selectedYear}`,
-        `${t.settlementTitleGuthaben} (+) / ${t.settlementTitleNachzahlung} (−)`,
-        settlementCalc,
-        false,
-        settlementPersonsMap,
-        totalSettlementPersons
-      )}
 
       {/* Modals */}
       {activeColorTarget && (() => {
@@ -2849,55 +3127,53 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                 </select>
               </label>
 
-              {editingRowTarget.section === 'settlement' && (
-                <div className="space-y-1">
-                  <span className="text-xs font-medium text-slate-600">
-                    {t.settlementTitleGuthaben} / {t.settlementTitleNachzahlung}
-                  </span>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setEditingRowTarget({
-                          ...editingRowTarget,
-                          item: {
-                            ...editingRowTarget.item,
-                            settlementType: 'guthaben',
-                          },
-                        })
-                      }
-                      className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors ${
-                        (editingRowTarget.item.settlementType ?? yearData.settlementMode) ===
-                        'guthaben'
-                          ? 'bg-emerald-600 text-white border-emerald-600'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      + {t.settlementTitleGuthaben}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setEditingRowTarget({
-                          ...editingRowTarget,
-                          item: {
-                            ...editingRowTarget.item,
-                            settlementType: 'nachzahlung',
-                          },
-                        })
-                      }
-                      className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors ${
-                        (editingRowTarget.item.settlementType ?? yearData.settlementMode) ===
-                        'nachzahlung'
-                          ? 'bg-rose-600 text-white border-rose-600'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      − {t.settlementTitleNachzahlung}
-                    </button>
-                  </div>
+              <div className="space-y-1">
+                <span className="text-xs font-medium text-slate-600">
+                  {t.settlementTitleGuthaben} / {t.settlementTitleNachzahlung}
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingRowTarget({
+                        ...editingRowTarget,
+                        item: {
+                          ...editingRowTarget.item,
+                          settlementType: 'guthaben',
+                        },
+                      })
+                    }
+                    className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                      (editingRowTarget.item.settlementType ?? yearData.settlementMode) ===
+                      'guthaben'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    + {t.settlementTitleGuthaben}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingRowTarget({
+                        ...editingRowTarget,
+                        item: {
+                          ...editingRowTarget.item,
+                          settlementType: 'nachzahlung',
+                        },
+                      })
+                    }
+                    className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                      (editingRowTarget.item.settlementType ?? yearData.settlementMode) ===
+                      'nachzahlung'
+                        ? 'bg-rose-600 text-white border-rose-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    − {t.settlementTitleNachzahlung}
+                  </button>
                 </div>
-              )}
+              </div>
 
               {/* Receipt photo attachment row */}
               <div className="space-y-1.5 pt-1 border-t border-slate-100">
@@ -3263,6 +3539,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
         ref={rowCameraInputRef}
         type="file"
         accept="image/*"
+        capture="environment"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];

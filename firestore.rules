@@ -55,7 +55,7 @@ service cloud.firestore {
 
     function isValidNebenkostenYear(data) {
       return data.keys().hasAll(['year', 'monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'cellStyles', 'updatedAt', 'updatedBy']) &&
-        data.keys().hasOnly(['year', 'monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'cellStyles', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['year', 'monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'quarterlySettlementModes', 'cellStyles', 'updatedAt', 'updatedBy']) &&
         data.year is int && data.year >= 2000 && data.year <= 2100 &&
         data.monthlyItems is list && data.monthlyItems.size() <= 30 &&
         (data.monthlyItems.size() == 0 || data.monthlyItems[0] is map) &&
@@ -65,6 +65,7 @@ service cloud.firestore {
         data.settlementPersonOverrides is map && data.settlementPersonOverrides.size() <= 15 &&
         data.settlementItems is list && data.settlementItems.size() <= 30 &&
         (data.settlementItems.size() == 0 || data.settlementItems[0] is map) &&
+        (!('quarterlySettlementModes' in data) || (data.quarterlySettlementModes is map && data.quarterlySettlementModes.size() <= 10)) &&
         data.cellStyles is map && data.cellStyles.size() <= 300 &&
         data.updatedAt is timestamp &&
         isValidId(data.updatedBy);
@@ -208,7 +209,7 @@ service cloud.firestore {
       allow update: if isAdmin() && isValidId(yearId) && isValidNebenkostenYear(incoming()) &&
         incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time &&
         incoming().year == existing().year &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'cellStyles', 'updatedAt', 'updatedBy']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'quarterlySettlementModes', 'cellStyles', 'updatedAt', 'updatedBy']);
       allow delete: if isAdmin() && isValidId(yearId);
     }
 
