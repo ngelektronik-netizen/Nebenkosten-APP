@@ -1,0 +1,3300 @@
+import React, { useRef, useState } from 'react';
+import {
+  Camera,
+  Check,
+  Copy,
+  Edit3,
+  Image as ImageIcon,
+  Loader2,
+  Palette,
+  Plus,
+  Printer,
+  Save,
+  Trash2,
+  Undo2,
+  Users,
+} from 'lucide-react';
+import type {
+  AnalyzedInvoiceResult,
+  Apartment,
+  BuildingConfig,
+  CellStyleOverride,
+  CostLineItem,
+  DistributionKey,
+  NebenkostenYearData,
+  SettlementMode,
+  UtilityProvider,
+} from '../types/app';
+import {
+  computeCostTable,
+  formatEur,
+  formatNumber,
+  formatSignedEur,
+  getDistributionLabel,
+} from '../lib/calculations';
+import { type Lang, localizeCostLabel, useT } from '../lib/i18n';
+import { deleteReceiptPhoto, uploadReceiptPhoto } from '../lib/receipts';
+import { ColorPopover, type ColorScope } from './ColorPopover';
+import { ReceiptViewerModal } from './ReceiptViewerModal';
+import { RechnungScannerModal } from './RechnungScannerModal';
+
+interface NebenkostenPageProps {
+  lang: Lang;
+  userId: string;
+  isAdmin: boolean;
+  canUndo: boolean;
+  onUndo: () => void;
+  availableYears: number[];
+  onAddYear: (newYear: number) => Promise<void>;
+  building: BuildingConfig;
+  yearData: NebenkostenYearData;
+  previousYearData: NebenkostenYearData | null;
+  selectedYear: number;
+  onChangeYear: (year: number) => void;
+  onSaveBuilding: (next: BuildingConfig) => Promise<void>;
+  onSaveYearData: (next: NebenkostenYearData) => Promise<void>;
+  onOpenPrintModal: () => void;
+  onOpenScreenshotModal?: () => void;
+}
+
+type SectionKey =
+  | 'apartments'
+  | 'monthly'
+  | 'quarterly'
+  | 'quartalzahl'
+  | 'settlement';
+
+type InlineEditTarget =
+  | {
+      kind: 'row_label' | 'row_amount';
+      section: 'monthly' | 'quarterly' | 'settlement';
+      itemId: string;
+      value: string;
+    }
+  | {
+      kind: 'apt_sqm' | 'apt_persons' | 'apt_name';
+      aptId: string;
+      value: string;
+    }
+  | {
+      kind: 'prov_kunden' | 'prov_iban';
+      provId: string;
+      value: string;
+    };
+
+export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
+  lang,
+  userId,
+  isAdmin,
+  canUndo,
+  onUndo,
+  availableYears,
+  onAddYear,
+  building,
+  yearData,
+  previousYearData,
+  selectedYear,
+  onChangeYear,
+  onSaveBuilding,
+  onSaveYearData,
+  onOpenPrintModal,
+  onOpenScreenshotModal,
+}) => {
+  const t = useT(lang);
+
+  // Per-section color palette mode (only the clicked section enters color edit mode)
+  const [activePaletteSection, setActivePaletteSection] =
+    useState<SectionKey | null>(null);
+  const [colorScope, setColorScope] = useState<ColorScope>('cell');
+  const [activeColorTarget, setActiveColorTarget] = useState<{
+    key: string;
+    label: string;
+    rowKeys?: string[];
+    colKeys?: string[];
+  } | null>(null);
+
+  const [showScanner, setShowScanner] = useState(false);
+  const [editingApartments, setEditingApartments] = useState(false);
+  const [apartmentDrafts, setApartmentDrafts] = useState<Apartment[]>(
+    building.apartments
+  );
+  const [editingProviders, setEditingProviders] = useState(false);
+  const [providerDrafts, setProviderDrafts] = useState<UtilityProvider[]>(
+    building.providers
+  );
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [editingRowTarget, setEditingRowTarget] = useState<{
+    section: 'monthly' | 'quarterly' | 'settlement';
+    item: CostLineItem;
+  } | null>(null);
+  const [editingSettlementPersons, setEditingSettlementPersons] = useState(false);
+  const [settlementBasis, setSettlementBasis] = useState<'previous' | 'current'>(
+    'previous'
+  );
+
+  // Inline click-to-edit state
+  const [inlineEdit, setInlineEdit] = useState<InlineEditTarget | null>(null);
+  const [savingAll, setSavingAll] = useState(false);
+  const [savedBanner, setSavedBanner] = useState(false);
+
+  // New year modal
+  const [showAddYear, setShowAddYear] = useState(false);
+  const [newYearInput, setNewYearInput] = useState(
+    String((availableYears[availableYears.length - 1] || 2027) + 1)
+  );
+
+  // Receipt photo state
+  const [uploadingReceiptItemId, setUploadingReceiptItemId] = useState<string | null>(null);
+  const [viewerTarget, setViewerTarget] = useState<{
+    section: 'monthly' | 'quarterly' | 'settlement';
+    item: CostLineItem;
+  } | null>(null);
+  const rowCameraInputRef = useRef<HTMLInputElement>(null);
+  const modalCameraInputRef = useRef<HTMLInputElement>(null);
+  const pendingRowUploadRef = useRef<{
+    section: 'monthly' | 'quarterly' | 'settlement';
+    item: CostLineItem;
+  } | null>(null);
+
+  const apartments = building.apartments;
+  const totalSqm = apartments.reduce((s, a) => s + a.sqm, 0);
+  const totalPersons = apartments.reduce((s, a) => s + a.persons, 0);
+
+  // For Guthaben / Nachzahlung: by default use previous year's person counts if available
+  const settlementPersonsMap = apartments.reduce<Record<string, number>>(
+    (acc, apt) => {
+      if (settlementBasis === 'previous' && previousYearData) {
+        acc[apt.id] =
+          previousYearData.settlementPersonOverrides[apt.id] ??
+          yearData.settlementPersonOverrides[apt.id] ??
+          apt.persons;
+      } else {
+        acc[apt.id] = yearData.settlementPersonOverrides[apt.id] ?? apt.persons;
+      }
+      return acc;
+    },
+    {}
+  );
+
+  const totalSettlementPersons = apartments.reduce(
+    (s, a) => s + (settlementPersonsMap[a.id] ?? a.persons),
+    0
+  );
+
+  const monthlyCalc = computeCostTable(yearData.monthlyItems, apartments);
+  const quarterlyCalc = computeCostTable(yearData.quarterlyItems, apartments);
+  const settlementCalc = computeCostTable(
+    yearData.settlementItems,
+    apartments,
+    settlementPersonsMap,
+    {
+      signedSettlement: true,
+      defaultSettlementMode: yearData.settlementMode,
+    }
+  );
+
+  const handleSettlementTypeChange = async (
+    itemId: string,
+    nextType: SettlementMode
+  ) => {
+    const nextItems = yearData.settlementItems.map((it) =>
+      it.id === itemId ? { ...it, settlementType: nextType } : it
+    );
+    await onSaveYearData({
+      ...yearData,
+      settlementItems: nextItems,
+    });
+  };
+
+  const findProviderForItem = (item: CostLineItem): UtilityProvider | undefined => {
+    const lbl = item.label.toLowerCase();
+    return building.providers.find((p) => {
+      const cat = p.categoryLabel.toLowerCase();
+      if (lbl.includes('abwasser') && cat.includes('abwasser')) return true;
+      if (lbl.includes('gas') && cat.includes('gas')) return true;
+      if (
+        (lbl.includes('hauptwasser') || lbl.includes('h.wasser')) &&
+        (cat.includes('hauptwasser') || cat.includes('wasser'))
+      )
+        return true;
+      return cat === lbl;
+    });
+  };
+
+  const getStyle = (
+    key: string,
+    fallback?: React.CSSProperties
+  ): React.CSSProperties => {
+    const ov = yearData.cellStyles[key];
+    return {
+      ...fallback,
+      ...(ov?.bg ? { backgroundColor: ov.bg } : {}),
+      ...(ov?.text ? { color: ov.text } : {}),
+      ...(ov?.border ? { borderColor: ov.border } : {}),
+    };
+  };
+
+  const getBorderStyle = (sectionKey: string): React.CSSProperties => {
+    const ov = yearData.cellStyles[`border:${sectionKey}`];
+    return ov?.border ? { borderColor: ov.border } : {};
+  };
+
+  const handleStyleTargetClick = (
+    e: React.MouseEvent,
+    section: SectionKey,
+    key: string,
+    label: string,
+    rowKeys?: string[],
+    colKeys?: string[]
+  ) => {
+    if (activePaletteSection !== section || !isAdmin) return;
+    e.stopPropagation();
+    setActiveColorTarget({ key, label, rowKeys, colKeys });
+  };
+
+  const updateCellStylesBatch = async (
+    keys: string[],
+    next: CellStyleOverride
+  ) => {
+    const nextStyles = { ...yearData.cellStyles };
+    keys.forEach((k) => {
+      nextStyles[k] = next;
+    });
+    await onSaveYearData({
+      ...yearData,
+      cellStyles: nextStyles,
+    });
+  };
+
+  const resetCellStylesBatch = async (keys: string[]) => {
+    const nextStyles = { ...yearData.cellStyles };
+    keys.forEach((k) => {
+      delete nextStyles[k];
+    });
+    await onSaveYearData({
+      ...yearData,
+      cellStyles: nextStyles,
+    });
+    setActiveColorTarget(null);
+  };
+
+  const renderColorModeBar = () => (
+    <div className="px-5 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2 no-print">
+      <span>{t.colorModeActive}</span>
+      <div className="flex items-center gap-2 flex-wrap">
+        <div className="inline-flex items-center bg-white border border-amber-300 rounded-md p-0.5 text-[11px]">
+          {(['cell', 'row', 'col'] as ColorScope[]).map((sc) => (
+            <button
+              key={sc}
+              type="button"
+              onClick={() => setColorScope(sc)}
+              className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                colorScope === sc
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-700 hover:bg-amber-100'
+              }`}
+            >
+              {sc === 'cell'
+                ? t.colorScopeCell
+                : sc === 'row'
+                  ? t.colorScopeRow
+                  : t.colorScopeCol}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => setActivePaletteSection(null)}
+          className="px-2.5 py-1 bg-white border border-amber-300 rounded font-medium hover:bg-amber-100"
+        >
+          {t.finish}
+        </button>
+      </div>
+    </div>
+  );
+
+  const handleCopyIban = (id: string, iban: string) => {
+    navigator.clipboard.writeText(iban.replace(/\s+/g, ''));
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 1800);
+  };
+
+  const handleDistributionChange = async (
+    section: 'monthly' | 'quarterly' | 'settlement',
+    itemId: string,
+    nextKey: DistributionKey
+  ) => {
+    if (!isAdmin) return;
+    const listKey =
+      section === 'monthly'
+        ? 'monthlyItems'
+        : section === 'quarterly'
+          ? 'quarterlyItems'
+          : 'settlementItems';
+    await onSaveYearData({
+      ...yearData,
+      [listKey]: yearData[listKey].map((item) =>
+        item.id === itemId ? { ...item, distributionKey: nextKey } : item
+      ),
+    });
+  };
+
+  const triggerSavedFeedback = () => {
+    setSavedBanner(true);
+    setTimeout(() => setSavedBanner(false), 2500);
+  };
+
+  const commitInlineEdit = async () => {
+    if (!inlineEdit || !isAdmin) {
+      setInlineEdit(null);
+      return;
+    }
+
+    if (inlineEdit.kind === 'row_label' || inlineEdit.kind === 'row_amount') {
+      const listKey =
+        inlineEdit.section === 'monthly'
+          ? 'monthlyItems'
+          : inlineEdit.section === 'quarterly'
+            ? 'quarterlyItems'
+            : 'settlementItems';
+      const nextList = yearData[listKey].map((item) => {
+        if (item.id !== inlineEdit.itemId) return item;
+        if (inlineEdit.kind === 'row_label') {
+          return { ...item, label: inlineEdit.value.trim() || item.label };
+        }
+        const parsed = parseFloat(inlineEdit.value.replace(',', '.'));
+        return { ...item, amount: Number.isFinite(parsed) ? parsed : item.amount };
+      });
+      await onSaveYearData({ ...yearData, [listKey]: nextList });
+      triggerSavedFeedback();
+    } else if (
+      inlineEdit.kind === 'apt_name' ||
+      inlineEdit.kind === 'apt_sqm' ||
+      inlineEdit.kind === 'apt_persons'
+    ) {
+      const nextApts = building.apartments.map((apt) => {
+        if (apt.id !== inlineEdit.aptId) return apt;
+        if (inlineEdit.kind === 'apt_name') {
+          return { ...apt, name: inlineEdit.value.trim() || apt.name };
+        }
+        if (inlineEdit.kind === 'apt_sqm') {
+          const parsed = parseFloat(inlineEdit.value.replace(',', '.'));
+          return { ...apt, sqm: Number.isFinite(parsed) ? parsed : apt.sqm };
+        }
+        const parsed = parseInt(inlineEdit.value, 10);
+        return {
+          ...apt,
+          persons: Number.isFinite(parsed) && parsed >= 0 ? parsed : apt.persons,
+        };
+      });
+      await onSaveBuilding({ ...building, apartments: nextApts });
+      triggerSavedFeedback();
+    } else if (
+      inlineEdit.kind === 'prov_kunden' ||
+      inlineEdit.kind === 'prov_iban'
+    ) {
+      const nextProviders = building.providers.map((p) => {
+        if (p.id !== inlineEdit.provId) return p;
+        if (inlineEdit.kind === 'prov_kunden') {
+          return { ...p, kundennummer: inlineEdit.value.trim() };
+        }
+        return { ...p, iban: inlineEdit.value.trim() };
+      });
+      await onSaveBuilding({ ...building, providers: nextProviders });
+      triggerSavedFeedback();
+    }
+
+    setInlineEdit(null);
+  };
+
+  const handleExplicitSaveAll = async () => {
+    if (!isAdmin) return;
+    setSavingAll(true);
+    try {
+      if (inlineEdit) {
+        await commitInlineEdit();
+      } else {
+        await onSaveYearData(yearData);
+        await onSaveBuilding(building);
+        triggerSavedFeedback();
+      }
+    } finally {
+      setSavingAll(false);
+    }
+  };
+
+  const handleSaveRowEdit = async () => {
+    if (!editingRowTarget) return;
+    const { section, item } = editingRowTarget;
+    const listKey =
+      section === 'monthly'
+        ? 'monthlyItems'
+        : section === 'quarterly'
+          ? 'quarterlyItems'
+          : 'settlementItems';
+    const currentList = yearData[listKey];
+    const exists = currentList.some((x) => x.id === item.id);
+    const nextList = exists
+      ? currentList.map((x) => (x.id === item.id ? item : x))
+      : [...currentList, item];
+    await onSaveYearData({
+      ...yearData,
+      [listKey]: nextList,
+    });
+    setEditingRowTarget(null);
+  };
+
+  const handleDeleteRow = async (
+    section: 'monthly' | 'quarterly' | 'settlement',
+    id: string
+  ) => {
+    const listKey =
+      section === 'monthly'
+        ? 'monthlyItems'
+        : section === 'quarterly'
+          ? 'quarterlyItems'
+          : 'settlementItems';
+    await onSaveYearData({
+      ...yearData,
+      [listKey]: yearData[listKey].filter((x) => x.id !== id),
+    });
+  };
+
+  const handleRowReceiptUpload = async (
+    section: 'monthly' | 'quarterly' | 'settlement',
+    item: CostLineItem,
+    file: File | undefined
+  ) => {
+    if (!file || !isAdmin) return;
+    setUploadingReceiptItemId(item.id);
+    try {
+      const receiptId = await uploadReceiptPhoto({
+        source: 'nebenkosten',
+        refId: item.id,
+        label: `${item.label || section} (${selectedYear})`,
+        file,
+        userId,
+        existingReceiptId: item.receiptId || undefined,
+      });
+      const listKey =
+        section === 'monthly'
+          ? 'monthlyItems'
+          : section === 'quarterly'
+            ? 'quarterlyItems'
+            : 'settlementItems';
+      const nextList = yearData[listKey].map((x) =>
+        x.id === item.id ? { ...x, receiptId } : x
+      );
+      await onSaveYearData({ ...yearData, [listKey]: nextList });
+      if (editingRowTarget && editingRowTarget.item.id === item.id) {
+        setEditingRowTarget({
+          section,
+          item: { ...editingRowTarget.item, receiptId },
+        });
+      }
+      if (viewerTarget && viewerTarget.item.id === item.id) {
+        setViewerTarget({
+          section,
+          item: { ...viewerTarget.item, receiptId },
+        });
+      }
+    } catch (err) {
+      console.error('Receipt upload failed:', err);
+    } finally {
+      setUploadingReceiptItemId(null);
+    }
+  };
+
+  const handleRowReceiptDelete = async (
+    section: 'monthly' | 'quarterly' | 'settlement',
+    item: CostLineItem
+  ) => {
+    if (!item.receiptId || !isAdmin) return;
+    try {
+      await deleteReceiptPhoto(item.receiptId);
+    } catch {
+      // non-fatal cleanup error
+    }
+    const listKey =
+      section === 'monthly'
+        ? 'monthlyItems'
+        : section === 'quarterly'
+          ? 'quarterlyItems'
+          : 'settlementItems';
+    const nextList = yearData[listKey].map((x) => {
+      if (x.id !== item.id) return x;
+      const copy = { ...x };
+      delete copy.receiptId;
+      return copy;
+    });
+    await onSaveYearData({ ...yearData, [listKey]: nextList });
+    if (editingRowTarget && editingRowTarget.item.id === item.id) {
+      const nextItem = { ...editingRowTarget.item };
+      delete nextItem.receiptId;
+      setEditingRowTarget({ section, item: nextItem });
+    }
+  };
+
+  const handleApplyScannedInvoice = async (
+    res: AnalyzedInvoiceResult,
+    sourceFile?: File
+  ) => {
+    let nextYearData = { ...yearData };
+
+    const defaultKey: DistributionKey =
+      res.category === 'gas'
+        ? 'm2'
+        : res.category === 'hauptwasser' || res.category === 'haushaltgebuehr'
+          ? 'kisi'
+          : 'daire';
+
+    let uploadedReceiptId: string | undefined;
+    if (sourceFile && sourceFile.type.startsWith('image/')) {
+      try {
+        uploadedReceiptId = await uploadReceiptPhoto({
+          source: 'nebenkosten',
+          refId: res.category || `inv_${Date.now()}`,
+          label: `${res.label || res.provider} (${res.year || selectedYear})`,
+          file: sourceFile,
+          userId,
+        });
+      } catch (err) {
+        console.error('Could not attach scanned invoice image:', err);
+      }
+    }
+
+    const matchByCategory = (
+      items: CostLineItem[],
+      forcedSettlementType?: SettlementMode
+    ) => {
+      const idx = items.findIndex(
+        (i) =>
+          i.id === res.category ||
+          i.id === `s_${res.category}` ||
+          i.label.toLowerCase().includes(res.label.toLowerCase())
+      );
+      if (idx >= 0) {
+        return items.map((item, i) =>
+          i === idx
+            ? {
+                ...item,
+                amount: res.amount,
+                label: res.label || item.label,
+                ...(forcedSettlementType ? { settlementType: forcedSettlementType } : {}),
+                ...(uploadedReceiptId ? { receiptId: uploadedReceiptId } : {}),
+              }
+            : item
+        );
+      }
+      return [
+        ...items,
+        {
+          id: `${res.category}_${Date.now()}`,
+          label: res.label || res.provider,
+          amount: res.amount,
+          distributionKey: defaultKey,
+          ...(forcedSettlementType ? { settlementType: forcedSettlementType } : {}),
+          ...(uploadedReceiptId ? { receiptId: uploadedReceiptId } : {}),
+        },
+      ];
+    };
+
+    if (res.documentType === 'monthly_abschlag') {
+      nextYearData.monthlyItems = matchByCategory(nextYearData.monthlyItems);
+    } else if (res.documentType === 'quarterly') {
+      nextYearData.quarterlyItems = matchByCategory(nextYearData.quarterlyItems);
+    } else {
+      const mode: SettlementMode =
+        res.documentType === 'nachzahlung' ? 'nachzahlung' : 'guthaben';
+      nextYearData.settlementMode = mode;
+      nextYearData.settlementItems = matchByCategory(
+        nextYearData.settlementItems,
+        mode
+      );
+    }
+
+    await onSaveYearData(nextYearData);
+
+    if (res.iban || res.kundennummer) {
+      const existingIdx = building.providers.findIndex(
+        (p) =>
+          p.categoryLabel.toLowerCase() === res.label.toLowerCase() ||
+          p.providerName.toLowerCase().includes(res.provider.toLowerCase())
+      );
+      if (existingIdx >= 0) {
+        const updatedProviders = building.providers.map((p, i) =>
+          i === existingIdx
+            ? {
+                ...p,
+                kundennummer: res.kundennummer || p.kundennummer,
+                iban: res.iban || p.iban,
+              }
+            : p
+        );
+        await onSaveBuilding({ ...building, providers: updatedProviders });
+      }
+    }
+
+    setShowScanner(false);
+  };
+
+  const handleSettlementPersonChange = async (aptId: string, nextVal: number) => {
+    const clamped = Math.max(0, nextVal);
+    if (settlementBasis === 'previous' && previousYearData) {
+      await onSaveYearData({
+        ...previousYearData,
+        settlementPersonOverrides: {
+          ...previousYearData.settlementPersonOverrides,
+          [aptId]: clamped,
+        },
+      });
+    } else {
+      await onSaveYearData({
+        ...yearData,
+        settlementPersonOverrides: {
+          ...yearData.settlementPersonOverrides,
+          [aptId]: clamped,
+        },
+      });
+    }
+  };
+
+  const renderSectionPaletteButton = (section: SectionKey, sectionTitle: string) => {
+    if (!isAdmin) return null;
+    const isActive = activePaletteSection === section;
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setActivePaletteSection(isActive ? null : section);
+        }}
+        title={`${sectionTitle} · ${lang === 'de' ? 'Farbpalette' : 'Renk Paleti'}`}
+        aria-label={`${sectionTitle} ${lang === 'de' ? 'Farbpalette' : 'Renk Paleti'}`}
+        className={`p-1.5 rounded-lg border transition-colors ${
+          isActive
+            ? 'bg-amber-100 border-amber-400 text-amber-900'
+            : 'bg-white/90 border-slate-300 text-slate-700 hover:bg-slate-100'
+        }`}
+      >
+        <Palette className="w-3.5 h-3.5" />
+      </button>
+    );
+  };
+
+  const renderCostTable = (
+    section: 'monthly' | 'quarterly' | 'settlement',
+    title: string,
+    subtitle: string,
+    calc: ReturnType<typeof computeCostTable>,
+    showAnnualColumn: boolean,
+    personMap?: Record<string, number>,
+    totalPersonDisplay?: number
+  ) => {
+    const borderStyle = getBorderStyle(section);
+    const headerKey = `header:${section}`;
+    const isColorActive = activePaletteSection === section;
+
+    const tableCols = [
+      'label',
+      'dist',
+      'total',
+      ...apartments.map((a) => a.id),
+      ...(showAnnualColumn ? ['annual'] : []),
+      ...(isAdmin ? ['action'] : []),
+    ];
+    const getRowKeys = (rowId: string): string[] => {
+      if (rowId === 'th') {
+        return tableCols.map((c) =>
+          c === 'label' ? `cell:${section}:th:item` : `cell:${section}:th:${c}`
+        );
+      }
+      return [
+        `row:${section}:${rowId}`,
+        ...tableCols.map((c) => `cell:${section}:${rowId}:${c}`),
+      ];
+    };
+    const getColKeys = (colId: string): string[] => {
+      const thCol = colId === 'label' ? 'item' : colId;
+      return [
+        `cell:${section}:th:${thCol}`,
+        ...calc.rows.map((r) => `cell:${section}:${r.item.id}:${colId}`),
+        `cell:${section}:summary:${colId}`,
+      ];
+    };
+
+    return (
+      <section
+        className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        style={borderStyle}
+      >
+        <div
+          onClick={(e) =>
+            handleStyleTargetClick(e, section, headerKey, `${title} · ${t.headerTargetSuffix}`)
+          }
+          className={`px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 ${
+            isColorActive ? 'cursor-pointer ring-1 ring-inset ring-amber-400' : ''
+          }`}
+          style={{
+            ...getStyle(headerKey, { backgroundColor: '#f8fafc', color: '#0f172a' }),
+            ...borderStyle,
+          }}
+        >
+          <div className="flex items-center gap-3 flex-wrap">
+            <h2 className="text-base font-bold tracking-tight">{title}</h2>
+            <span className="text-xs opacity-80">
+              {building.address} · {subtitle}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 no-print">
+            {section === 'settlement' && isAdmin && (
+              <>
+                <div className="flex items-center bg-white/90 border border-slate-300 rounded-lg p-0.5 text-xs">
+                  <span className="hidden sm:inline px-1.5 text-[10px] font-medium text-slate-500">
+                    {t.settlementAllLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSaveYearData({
+                        ...yearData,
+                        settlementMode: 'guthaben',
+                        settlementItems: yearData.settlementItems.map((it) => ({
+                          ...it,
+                          settlementType: 'guthaben',
+                        })),
+                      });
+                    }}
+                    className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                      yearData.settlementItems.every(
+                        (it) => (it.settlementType ?? yearData.settlementMode) === 'guthaben'
+                      )
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {t.settlementTitleGuthaben}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSaveYearData({
+                        ...yearData,
+                        settlementMode: 'nachzahlung',
+                        settlementItems: yearData.settlementItems.map((it) => ({
+                          ...it,
+                          settlementType: 'nachzahlung',
+                        })),
+                      });
+                    }}
+                    className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                      yearData.settlementItems.every(
+                        (it) => (it.settlementType ?? yearData.settlementMode) === 'nachzahlung'
+                      )
+                        ? 'bg-rose-600 text-white'
+                        : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {t.settlementTitleNachzahlung}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSettlementBasis((b) =>
+                      b === 'previous' ? 'current' : 'previous'
+                    );
+                  }}
+                  title={t.settlementBasisInfo}
+                  className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50"
+                >
+                  {settlementBasis === 'previous'
+                    ? `${t.settlementBasisPrev}: ${selectedYear - 1}`
+                    : `${t.settlementBasisCurr}: ${selectedYear}`}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingSettlementPersons((v) => !v);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  {t.persons}
+                </button>
+              </>
+            )}
+
+            {isColorActive && isAdmin && (
+              <button
+                type="button"
+                onClick={(e) =>
+                  handleStyleTargetClick(
+                    e,
+                    section,
+                    `border:${section}`,
+                    `${title} · ${t.borderColorBtn}`
+                  )
+                }
+                className="px-2.5 py-1 text-xs font-medium bg-white text-slate-800 border border-slate-300 rounded-lg hover:bg-slate-50"
+              >
+                {t.borderColorBtn}
+              </button>
+            )}
+
+            {renderSectionPaletteButton(section, title)}
+
+            {section === 'monthly' && isAdmin && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setProviderDrafts(building.providers);
+                  setEditingProviders(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                {t.editProviders}
+              </button>
+            )}
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setEditingRowTarget({
+                    section,
+                    item: {
+                      id: `${section}_${Date.now()}`,
+                      label: '',
+                      amount: 0,
+                      distributionKey: 'daire',
+                      ...(section === 'settlement'
+                        ? { settlementType: yearData.settlementMode }
+                        : {}),
+                    },
+                  });
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {t.addItem}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {isColorActive && isAdmin && renderColorModeBar()}
+
+        {section === 'settlement' && (
+          <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
+            <span>
+              {settlementBasis === 'previous'
+                ? `${t.settlementBasisPrev}: ${selectedYear - 1} · ${t.settlementBasisInfo}`
+                : `${t.settlementBasisCurr}: ${selectedYear}`}
+            </span>
+            {editingSettlementPersons && isAdmin && (
+              <div className="flex flex-wrap items-center gap-3">
+                {apartments.map((apt) => (
+                  <label key={apt.id} className="inline-flex items-center gap-1.5">
+                    <span className="text-slate-600">{apt.name}:</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      value={settlementPersonsMap[apt.id] ?? apt.persons}
+                      onChange={(e) =>
+                        handleSettlementPersonChange(
+                          apt.id,
+                          parseInt(e.target.value, 10) || 0
+                        )
+                      }
+                      className="w-14 px-2 py-1 border border-slate-300 rounded bg-white font-mono-num text-center"
+                    />
+                  </label>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingSettlementPersons(false);
+                    triggerSavedFeedback();
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700"
+                >
+                  <Save className="w-3 h-3" />
+                  {t.save}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm border-collapse">
+            <thead>
+              <tr
+                className="bg-slate-50 text-slate-600 text-xs border-b border-slate-200"
+                style={borderStyle}
+              >
+                <th
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      section,
+                      `cell:${section}:th:item`,
+                      `${title} · ${t.colItem}`,
+                      getRowKeys('th'),
+                      getColKeys('label')
+                    )
+                  }
+                  className={`text-left font-semibold px-4 py-2.5 border-r border-slate-200 ${
+                    isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                  }`}
+                  style={{
+                    ...getStyle(`cell:${section}:th:item`),
+                    ...borderStyle,
+                  }}
+                >
+                  {t.colItem}
+                </th>
+                <th
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      section,
+                      `cell:${section}:th:dist`,
+                      `${title} · ${t.colDistribution}`,
+                      getRowKeys('th'),
+                      getColKeys('dist')
+                    )
+                  }
+                  className={`text-left font-semibold px-3 py-2.5 border-r border-slate-200 ${
+                    isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                  }`}
+                  style={{
+                    ...getStyle(`cell:${section}:th:dist`),
+                    ...borderStyle,
+                  }}
+                >
+                  {t.colDistribution}
+                </th>
+                <th
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      section,
+                      `cell:${section}:th:total`,
+                      `${title} · ${t.colTotalAmount}`,
+                      getRowKeys('th'),
+                      getColKeys('total')
+                    )
+                  }
+                  className={`text-right font-semibold px-4 py-2.5 border-r border-slate-200 ${
+                    isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                  }`}
+                  style={{
+                    ...getStyle(`cell:${section}:th:total`),
+                    ...borderStyle,
+                  }}
+                >
+                  {section === 'monthly'
+                    ? t.colMonthlyTotal
+                    : section === 'quarterly'
+                      ? t.colPeriodTotal
+                      : t.colTotalAmount}
+                </th>
+                {apartments.map((apt) => (
+                  <th
+                    key={apt.id}
+                    onClick={(e) =>
+                      handleStyleTargetClick(
+                        e,
+                        section,
+                        `cell:${section}:th:${apt.id}`,
+                        `${title} · ${apt.name} ${t.headerTargetSuffix}`,
+                        getRowKeys('th'),
+                        getColKeys(apt.id)
+                      )
+                    }
+                    className={`text-right font-semibold px-4 py-2.5 border-r border-slate-200 ${
+                      isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                    }`}
+                    style={{
+                      ...getStyle(`cell:${section}:th:${apt.id}`),
+                      ...borderStyle,
+                    }}
+                  >
+                    <div>{apt.name}</div>
+                    <div className="text-[11px] font-normal opacity-75 font-mono-num">
+                      {section === 'quarterly'
+                        ? `${apt.units} ${t.units} · ${apt.persons} ${t.persons}`
+                        : `${formatNumber(apt.sqm)} m² · ${
+                            personMap ? personMap[apt.id] : apt.persons
+                          } ${t.persons}`}
+                    </div>
+                  </th>
+                ))}
+                {showAnnualColumn && (
+                  <th
+                    onClick={(e) =>
+                      handleStyleTargetClick(
+                        e,
+                        section,
+                        `cell:${section}:th:annual`,
+                        `${title} · ${t.colAnnual}`,
+                        getRowKeys('th'),
+                        getColKeys('annual')
+                      )
+                    }
+                    className={`text-right font-semibold px-4 py-2.5 border-r border-slate-200 ${
+                      isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                    }`}
+                    style={{
+                      ...getStyle(`cell:${section}:th:annual`),
+                      ...borderStyle,
+                    }}
+                  >
+                    <div>{t.colAnnual}</div>
+                    <div className="text-[11px] font-normal opacity-75 font-mono-num">
+                      {formatNumber(totalSqm)} m² ·{' '}
+                      {totalPersonDisplay ?? totalPersons} {t.persons}
+                    </div>
+                  </th>
+                )}
+                {isAdmin && (
+                  <th
+                    onClick={(e) =>
+                      handleStyleTargetClick(
+                        e,
+                        section,
+                        `cell:${section}:th:action`,
+                        `${title} · ${t.colAction}`,
+                        getRowKeys('th'),
+                        getColKeys('action')
+                      )
+                    }
+                    className={`text-center font-semibold px-3 py-2.5 no-print ${
+                      isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                    }`}
+                    style={{
+                      ...getStyle(`cell:${section}:th:action`),
+                      ...borderStyle,
+                    }}
+                  >
+                    {t.colAction}
+                  </th>
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {calc.rows.map(({ item, shares, annualTotal, settlementType, signedAmount }) => {
+                const rowKey = `row:${section}:${item.id}`;
+                const rowStyle = getStyle(rowKey);
+                const isSettlement = section === 'settlement';
+                const rowMode: SettlementMode = settlementType ?? yearData.settlementMode;
+                const provider = findProviderForItem(item);
+                const displayLabel = localizeCostLabel(item.label, lang);
+                const isEditingLabel =
+                  inlineEdit?.kind === 'row_label' &&
+                  inlineEdit.section === section &&
+                  inlineEdit.itemId === item.id;
+                const isEditingAmount =
+                  inlineEdit?.kind === 'row_amount' &&
+                  inlineEdit.section === section &&
+                  inlineEdit.itemId === item.id;
+
+                return (
+                  <tr
+                    key={item.id}
+                    onClick={(e) =>
+                      handleStyleTargetClick(
+                        e,
+                        section,
+                        rowKey,
+                        `${title} · ${displayLabel} ${t.rowTargetSuffix}`
+                      )
+                    }
+                    className={`border-b border-slate-200 hover:bg-slate-50/70 transition-colors ${
+                      isColorActive ? 'cursor-pointer' : ''
+                    }`}
+                    style={{ ...rowStyle, ...borderStyle }}
+                  >
+                    <td
+                      onClick={(e) => {
+                        if (isColorActive) {
+                          handleStyleTargetClick(
+                            e,
+                            section,
+                            `cell:${section}:${item.id}:label`,
+                            `${displayLabel} · ${t.cellTargetSuffix}`,
+                            getRowKeys(item.id),
+                            getColKeys('label')
+                          );
+                        } else if (isAdmin) {
+                          e.stopPropagation();
+                          setInlineEdit({
+                            kind: 'row_label',
+                            section,
+                            itemId: item.id,
+                            value: item.label,
+                          });
+                        }
+                      }}
+                      className={`px-4 py-2.5 border-r border-slate-200 min-w-[265px] ${
+                        isColorActive
+                          ? 'cursor-pointer hover:ring-1 hover:ring-amber-400'
+                          : isAdmin
+                            ? 'cursor-text'
+                            : ''
+                      }`}
+                      style={{
+                        ...getStyle(`cell:${section}:${item.id}:label`),
+                        ...borderStyle,
+                      }}
+                    >
+                      {isEditingLabel ? (
+                        <div
+                          className="flex items-center gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={inlineEdit.value}
+                            onChange={(e) =>
+                              setInlineEdit({ ...inlineEdit, value: e.target.value })
+                            }
+                            onBlur={commitInlineEdit}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitInlineEdit();
+                              if (e.key === 'Escape') setInlineEdit(null);
+                            }}
+                            className="w-full px-2 py-1 text-sm border border-slate-400 rounded bg-white text-slate-900"
+                          />
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              commitInlineEdit();
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 shrink-0"
+                          >
+                            <Save className="w-3 h-3" />
+                            {t.save}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            <span>{displayLabel}</span>
+                            {item.receiptId && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  if (isColorActive) return;
+                                  e.stopPropagation();
+                                  setViewerTarget({ section, item });
+                                }}
+                                title={
+                                  lang === 'de'
+                                    ? 'Rechnung / Beleg öffnen'
+                                    : 'Fatura fotoğrafını aç'
+                                }
+                                className="inline-flex items-center p-1 rounded bg-emerald-50 border border-emerald-300 text-emerald-700 hover:bg-emerald-100 no-print shrink-0"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </span>
+                          {isSettlement && (
+                            isAdmin && !isColorActive ? (
+                              <div
+                                className="inline-flex items-center bg-slate-100 border border-slate-300 rounded-md p-0.5 text-[10px] shrink-0"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleSettlementTypeChange(item.id, 'guthaben')}
+                                  className={`px-1.5 py-0.5 rounded font-semibold transition-colors ${
+                                    rowMode === 'guthaben'
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'text-slate-600 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {t.settlementTitleGuthaben}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSettlementTypeChange(item.id, 'nachzahlung')}
+                                  className={`px-1.5 py-0.5 rounded font-semibold transition-colors ${
+                                    rowMode === 'nachzahlung'
+                                      ? 'bg-rose-600 text-white'
+                                      : 'text-slate-600 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {t.settlementTitleNachzahlung}
+                                </button>
+                              </div>
+                            ) : (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                                  rowMode === 'guthaben'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {rowMode === 'guthaben'
+                                  ? t.settlementTitleGuthaben
+                                  : t.settlementTitleNachzahlung}
+                              </span>
+                            )
+                          )}
+                        </div>
+                      )}
+                      {provider ? (
+                        <div className="mt-0.5 space-y-0.5 text-[11px] opacity-85 font-mono-num">
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <span>
+                              {provider.providerName} · {t.kdNrShort}:
+                            </span>
+                            {inlineEdit?.kind === 'prov_kunden' &&
+                            inlineEdit.provId === provider.id ? (
+                              <span
+                                className="inline-flex items-center gap-1"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={inlineEdit.value}
+                                  onChange={(e) =>
+                                    setInlineEdit({
+                                      ...inlineEdit,
+                                      value: e.target.value,
+                                    })
+                                  }
+                                  onBlur={commitInlineEdit}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') commitInlineEdit();
+                                    if (e.key === 'Escape') setInlineEdit(null);
+                                  }}
+                                  className="w-28 px-1.5 py-0.5 text-[11px] border border-slate-400 rounded bg-white text-slate-900"
+                                />
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    commitInlineEdit();
+                                  }}
+                                  className="px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700"
+                                >
+                                  {t.save}
+                                </button>
+                              </span>
+                            ) : (
+                              <span
+                                onClick={(e) => {
+                                  if (isAdmin && !isColorActive) {
+                                    e.stopPropagation();
+                                    setInlineEdit({
+                                      kind: 'prov_kunden',
+                                      provId: provider.id,
+                                      value: provider.kundennummer,
+                                    });
+                                  }
+                                }}
+                                className={
+                                  isAdmin && !isColorActive
+                                    ? 'cursor-text hover:underline font-medium'
+                                    : ''
+                                }
+                              >
+                                {provider.kundennummer}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 whitespace-nowrap">
+                            {inlineEdit?.kind === 'prov_iban' &&
+                            inlineEdit.provId === provider.id ? (
+                              <span
+                                className="inline-flex items-center gap-1"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={inlineEdit.value}
+                                  onChange={(e) =>
+                                    setInlineEdit({
+                                      ...inlineEdit,
+                                      value: e.target.value,
+                                    })
+                                  }
+                                  onBlur={commitInlineEdit}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') commitInlineEdit();
+                                    if (e.key === 'Escape') setInlineEdit(null);
+                                  }}
+                                  className="w-56 px-1.5 py-0.5 text-[11px] border border-slate-400 rounded bg-white text-slate-900"
+                                />
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    commitInlineEdit();
+                                  }}
+                                  className="px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700"
+                                >
+                                  {t.save}
+                                </button>
+                              </span>
+                            ) : (
+                              <>
+                                <span
+                                  onClick={(e) => {
+                                    if (isAdmin && !isColorActive) {
+                                      e.stopPropagation();
+                                      setInlineEdit({
+                                        kind: 'prov_iban',
+                                        provId: provider.id,
+                                        value: provider.iban,
+                                      });
+                                    }
+                                  }}
+                                  className={`whitespace-nowrap ${
+                                    isAdmin && !isColorActive
+                                      ? 'cursor-text hover:underline'
+                                      : ''
+                                  }`}
+                                >
+                                  IBAN: {provider.iban}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleCopyIban(provider.id, provider.iban);
+                                  }}
+                                  title={t.copy}
+                                  className="inline-flex items-center p-0.5 text-slate-500 hover:text-slate-900 rounded no-print"
+                                >
+                                  {copiedId === provider.id ? (
+                                    <Check className="w-3 h-3 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-[11px] opacity-70">
+                          {getDistributionLabel(item.distributionKey, lang)}
+                        </div>
+                      )}
+                    </td>
+
+                    <td
+                      onClick={(e) =>
+                        handleStyleTargetClick(
+                          e,
+                          section,
+                          `cell:${section}:${item.id}:dist`,
+                          `${displayLabel} · ${t.colDistribution}`,
+                          getRowKeys(item.id),
+                          getColKeys('dist')
+                        )
+                      }
+                      className={`px-3 py-2.5 border-r border-slate-200 ${
+                        isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                      }`}
+                      style={{
+                        ...getStyle(`cell:${section}:${item.id}:dist`),
+                        ...borderStyle,
+                      }}
+                    >
+                      {isAdmin && !isColorActive ? (
+                        <select
+                          value={item.distributionKey}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) =>
+                            handleDistributionChange(
+                              section,
+                              item.id,
+                              e.target.value as DistributionKey
+                            )
+                          }
+                          className="px-2 py-1 text-xs border border-slate-300 rounded bg-white text-slate-800"
+                        >
+                          <option value="daire">{t.distApartment}</option>
+                          <option value="m2">{t.distSqm}</option>
+                          <option value="kisi">{t.distPerson}</option>
+                        </select>
+                      ) : (
+                        <span className="text-xs">
+                          {getDistributionLabel(item.distributionKey, lang)}
+                        </span>
+                      )}
+                    </td>
+
+                    <td
+                      onClick={(e) => {
+                        if (isColorActive) {
+                          handleStyleTargetClick(
+                            e,
+                            section,
+                            `cell:${section}:${item.id}:total`,
+                            `${displayLabel} · ${t.total}`,
+                            getRowKeys(item.id),
+                            getColKeys('total')
+                          );
+                        } else if (isAdmin) {
+                          e.stopPropagation();
+                          setInlineEdit({
+                            kind: 'row_amount',
+                            section,
+                            itemId: item.id,
+                            value: String(item.amount),
+                          });
+                        }
+                      }}
+                      className={`px-4 py-2.5 text-right font-mono-num font-medium border-r border-slate-200 ${
+                        isColorActive
+                          ? 'cursor-pointer hover:ring-1 hover:ring-amber-400'
+                          : isAdmin
+                            ? 'cursor-text hover:bg-slate-100/80'
+                            : ''
+                      }`}
+                      style={{
+                        ...getStyle(`cell:${section}:${item.id}:total`),
+                        ...borderStyle,
+                      }}
+                    >
+                      {isEditingAmount ? (
+                        <div
+                          className="inline-flex items-center justify-end gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="number"
+                            step="0.01"
+                            autoFocus
+                            value={inlineEdit.value}
+                            onChange={(e) =>
+                              setInlineEdit({ ...inlineEdit, value: e.target.value })
+                            }
+                            onBlur={commitInlineEdit}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitInlineEdit();
+                              if (e.key === 'Escape') setInlineEdit(null);
+                            }}
+                            className="w-24 px-2 py-1 text-right text-sm border border-slate-400 rounded bg-white text-slate-900 font-mono-num"
+                          />
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              commitInlineEdit();
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 shrink-0"
+                          >
+                            <Save className="w-3 h-3" />
+                            {t.save}
+                          </button>
+                        </div>
+                      ) : isSettlement ? (
+                        <span
+                          className={
+                            !yearData.cellStyles[`cell:${section}:${item.id}:total`]?.text &&
+                            !rowStyle.color
+                              ? rowMode === 'guthaben'
+                                ? 'text-emerald-700 font-semibold'
+                                : 'text-rose-700 font-semibold'
+                              : 'font-semibold'
+                          }
+                        >
+                          {formatSignedEur(signedAmount)}
+                        </span>
+                      ) : (
+                        formatEur(item.amount)
+                      )}
+                    </td>
+
+                    {apartments.map((apt) => (
+                      <td
+                        key={apt.id}
+                        onClick={(e) =>
+                          handleStyleTargetClick(
+                            e,
+                            section,
+                            `cell:${section}:${item.id}:${apt.id}`,
+                            `${displayLabel} · ${apt.name}`,
+                            getRowKeys(item.id),
+                            getColKeys(apt.id)
+                          )
+                        }
+                        className={`px-4 py-2.5 text-right font-mono-num border-r border-slate-200 ${
+                          isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                        }`}
+                        style={{
+                          ...getStyle(`cell:${section}:${item.id}:${apt.id}`),
+                          ...borderStyle,
+                        }}
+                      >
+                        {isSettlement ? (
+                          <span
+                            className={
+                              !yearData.cellStyles[`cell:${section}:${item.id}:${apt.id}`]?.text &&
+                              !rowStyle.color
+                                ? rowMode === 'guthaben'
+                                  ? 'text-emerald-700'
+                                  : 'text-rose-700'
+                                : ''
+                            }
+                          >
+                            {formatSignedEur(shares[apt.id] ?? 0)}
+                          </span>
+                        ) : (
+                          formatEur(shares[apt.id] ?? 0)
+                        )}
+                      </td>
+                    ))}
+
+                    {showAnnualColumn && (
+                      <td
+                        onClick={(e) =>
+                          handleStyleTargetClick(
+                            e,
+                            section,
+                            `cell:${section}:${item.id}:annual`,
+                            `${displayLabel} · ${t.colAnnual}`,
+                            getRowKeys(item.id),
+                            getColKeys('annual')
+                          )
+                        }
+                        className={`px-4 py-2.5 text-right font-mono-num border-r border-slate-200 ${
+                          isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                        }`}
+                        style={{
+                          ...getStyle(`cell:${section}:${item.id}:annual`),
+                          ...borderStyle,
+                        }}
+                      >
+                        {formatEur(annualTotal)}
+                      </td>
+                    )}
+
+                    {isAdmin && (
+                      <td
+                        className={`px-3 py-2 text-center no-print ${
+                          isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                        }`}
+                        style={{
+                          ...getStyle(`cell:${section}:${item.id}:action`),
+                          ...borderStyle,
+                        }}
+                        onClick={(e) => {
+                          if (isColorActive) {
+                            handleStyleTargetClick(
+                              e,
+                              section,
+                              `cell:${section}:${item.id}:action`,
+                              `${displayLabel} · ${t.colAction}`,
+                              getRowKeys(item.id),
+                              getColKeys('action')
+                            );
+                          } else {
+                            e.stopPropagation();
+                          }
+                        }}
+                      >
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={uploadingReceiptItemId === item.id}
+                            onClick={(e) => {
+                              if (!isColorActive) {
+                                e.stopPropagation();
+                                pendingRowUploadRef.current = { section, item };
+                                rowCameraInputRef.current?.click();
+                              }
+                            }}
+                            className={`p-1.5 rounded transition-colors disabled:opacity-50 ${
+                              item.receiptId
+                                ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+                                : 'text-slate-500 hover:text-slate-900 hover:bg-black/5'
+                            }`}
+                            title={
+                              lang === 'de'
+                                ? 'Rechnung fotografieren / hochladen'
+                                : 'Fatura fotoğrafı çek / yükle'
+                            }
+                          >
+                            {uploadingReceiptItemId === item.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Camera className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              if (!isColorActive) {
+                                e.stopPropagation();
+                                setEditingRowTarget({ section, item: { ...item } });
+                              }
+                            }}
+                            className="p-1.5 rounded text-slate-600 hover:text-slate-900 hover:bg-black/5"
+                            title={t.editItem}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              if (!isColorActive) {
+                                e.stopPropagation();
+                                handleDeleteRow(section, item.id);
+                              }
+                            }}
+                            className="p-1.5 rounded text-slate-500 hover:text-rose-600 hover:bg-rose-50"
+                            title={t.deleteBtn}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+
+              <tr
+                onClick={(e) =>
+                  handleStyleTargetClick(
+                    e,
+                    section,
+                    `row:${section}:summary`,
+                    `${title} · ${t.sumLabel} ${t.rowTargetSuffix}`,
+                    getRowKeys('summary')
+                  )
+                }
+                className={`bg-slate-100 font-semibold text-slate-900 ${
+                  isColorActive ? 'cursor-pointer' : ''
+                }`}
+                style={{
+                  ...getStyle(`row:${section}:summary`),
+                  ...borderStyle,
+                }}
+              >
+                <td
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      section,
+                      `cell:${section}:summary:label`,
+                      `${title} · ${t.sumLabel}`,
+                      getRowKeys('summary'),
+                      getColKeys('label')
+                    )
+                  }
+                  className={`px-4 py-3 border-r border-slate-200 ${
+                    isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                  }`}
+                  style={{
+                    ...getStyle(`cell:${section}:summary:label`),
+                    ...borderStyle,
+                  }}
+                >
+                  {t.sumLabel}
+                </td>
+                <td
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      section,
+                      `cell:${section}:summary:dist`,
+                      `${title} · ${t.sumLabel} (${t.colDistribution})`,
+                      getRowKeys('summary'),
+                      getColKeys('dist')
+                    )
+                  }
+                  className={`px-3 py-3 border-r border-slate-200 ${
+                    isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                  }`}
+                  style={{
+                    ...getStyle(`cell:${section}:summary:dist`),
+                    ...borderStyle,
+                  }}
+                />
+                <td
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      section,
+                      `cell:${section}:summary:total`,
+                      `${title} · ${t.sumLabel} (${t.total})`,
+                      getRowKeys('summary'),
+                      getColKeys('total')
+                    )
+                  }
+                  className={`px-4 py-3 text-right font-mono-num border-r border-slate-200 ${
+                    isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                  }`}
+                  style={{
+                    ...getStyle(`cell:${section}:summary:total`),
+                    ...borderStyle,
+                  }}
+                >
+                  {section === 'settlement' ? (
+                    <div className="space-y-0.5">
+                      <div
+                        className={
+                          !yearData.cellStyles[`cell:${section}:summary:total`]?.text
+                            ? calc.totalAmount > 0.004
+                              ? 'text-emerald-700'
+                              : calc.totalAmount < -0.004
+                                ? 'text-rose-700'
+                                : 'text-slate-700'
+                            : ''
+                        }
+                      >
+                        {formatSignedEur(calc.totalAmount)}
+                      </div>
+                      <div className="text-[10px] font-medium opacity-85">
+                        {calc.totalAmount > 0.004
+                          ? t.settlementTitleGuthaben
+                          : calc.totalAmount < -0.004
+                            ? t.settlementTitleNachzahlung
+                            : t.settlementBalanced}
+                      </div>
+                    </div>
+                  ) : (
+                    formatEur(calc.totalAmount)
+                  )}
+                </td>
+                {apartments.map((apt) => {
+                  const aptVal = calc.apartmentTotals[apt.id] ?? 0;
+                  return (
+                    <td
+                      key={apt.id}
+                      onClick={(e) =>
+                        handleStyleTargetClick(
+                          e,
+                          section,
+                          `cell:${section}:summary:${apt.id}`,
+                          `${title} · ${t.sumLabel} (${apt.name})`,
+                          getRowKeys('summary'),
+                          getColKeys(apt.id)
+                        )
+                      }
+                      className={`px-4 py-3 text-right font-mono-num border-r border-slate-200 ${
+                        isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                      }`}
+                      style={{
+                        ...getStyle(`cell:${section}:summary:${apt.id}`),
+                        ...borderStyle,
+                      }}
+                    >
+                      {section === 'settlement' ? (
+                        <div className="space-y-0.5">
+                          <div
+                            className={
+                              !yearData.cellStyles[`cell:${section}:summary:${apt.id}`]?.text
+                                ? aptVal > 0.004
+                                  ? 'text-emerald-700'
+                                  : aptVal < -0.004
+                                    ? 'text-rose-700'
+                                    : 'text-slate-700'
+                                : ''
+                            }
+                          >
+                            {formatSignedEur(aptVal)}
+                          </div>
+                          <div className="text-[10px] font-medium opacity-85">
+                            {aptVal > 0.004
+                              ? t.settlementTitleGuthaben
+                              : aptVal < -0.004
+                                ? t.settlementTitleNachzahlung
+                                : t.settlementBalanced}
+                          </div>
+                        </div>
+                      ) : (
+                        formatEur(aptVal)
+                      )}
+                    </td>
+                  );
+                })}
+                {showAnnualColumn && (
+                  <td
+                    onClick={(e) =>
+                      handleStyleTargetClick(
+                        e,
+                        section,
+                        `cell:${section}:summary:annual`,
+                        `${title} · ${t.sumLabel} (${t.colAnnual})`,
+                        getRowKeys('summary'),
+                        getColKeys('annual')
+                      )
+                    }
+                    className={`px-4 py-3 text-right font-mono-num border-r border-slate-200 ${
+                      isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                    }`}
+                    style={{
+                      ...getStyle(`cell:${section}:summary:annual`),
+                      ...borderStyle,
+                    }}
+                  >
+                    {formatEur(calc.totalAnnual)}
+                  </td>
+                )}
+                {isAdmin && (
+                  <td
+                    onClick={(e) =>
+                      handleStyleTargetClick(
+                        e,
+                        section,
+                        `cell:${section}:summary:action`,
+                        `${title} · ${t.sumLabel} (${t.colAction})`,
+                        getRowKeys('summary'),
+                        getColKeys('action')
+                      )
+                    }
+                    className={`no-print ${
+                      isColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                    }`}
+                    style={{
+                      ...getStyle(`cell:${section}:summary:action`),
+                      ...borderStyle,
+                    }}
+                  />
+                )}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Workspace Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-white border border-slate-200 rounded-xl px-5 py-4 no-print">
+        <div className="flex flex-wrap items-center gap-4">
+          <div>
+            <p className="text-xs text-slate-500">{t.buildingPeriod}</p>
+            <h1 className="text-lg font-bold text-slate-900">
+              {building.address} · {building.city}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg flex-wrap">
+            {availableYears.map((yr) => (
+              <button
+                key={yr}
+                type="button"
+                onClick={() => onChangeYear(yr)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  selectedYear === yr
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {yr}
+              </button>
+            ))}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  const maxYear = Math.max(...availableYears, selectedYear);
+                  setNewYearInput(String(maxYear + 1));
+                  setShowAddYear(true);
+                }}
+                title={t.addYearTitle}
+                className="inline-flex items-center justify-center px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:text-slate-900 hover:bg-white rounded-md transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                disabled={savingAll}
+                onClick={handleExplicitSaveAll}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {savedBanner ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                {savedBanner ? t.savedMsg : t.save}
+              </button>
+
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={onUndo}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                {t.undo}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowScanner(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                {t.scanInvoice}
+              </button>
+            </>
+          )}
+
+          {onOpenScreenshotModal && (
+            <button
+              type="button"
+              onClick={onOpenScreenshotModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 whitespace-nowrap shrink-0"
+            >
+              <ImageIcon className="w-3.5 h-3.5" />
+              {t.screenshotBtn}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenPrintModal}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            {t.print}
+          </button>
+        </div>
+      </div>
+
+      {/* 3 Apartments Overview Strip with Click-to-Edit & Color Palette */}
+      <section
+        className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        style={getBorderStyle('apartments')}
+      >
+        <div
+          onClick={(e) =>
+            handleStyleTargetClick(
+              e,
+              'apartments',
+              'header:apartments',
+              `${t.apartmentsHeader} · ${t.headerTargetSuffix}`
+            )
+          }
+          className={`px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 ${
+            activePaletteSection === 'apartments'
+              ? 'cursor-pointer ring-1 ring-inset ring-amber-400'
+              : ''
+          }`}
+          style={{
+            ...getStyle('header:apartments', {
+              backgroundColor: '#f8fafc',
+              color: '#0f172a',
+            }),
+            ...getBorderStyle('apartments'),
+          }}
+        >
+          <div className="text-xs">
+            <span className="font-semibold text-sm">{t.apartmentsHeader}</span>
+            <span className="ml-2 opacity-80">
+              · {t.total} {formatNumber(totalSqm)} m² · {totalPersons} {t.persons}
+            </span>
+            {isAdmin && (
+              <span className="ml-2 opacity-65">· {t.clickToEditHint}</span>
+            )}
+          </div>
+          <div className="flex items-center gap-2 no-print">
+            {activePaletteSection === 'apartments' && isAdmin && (
+              <button
+                type="button"
+                onClick={(e) =>
+                  handleStyleTargetClick(
+                    e,
+                    'apartments',
+                    'border:apartments',
+                    `${t.apartmentsHeader} · ${t.borderColorBtn}`
+                  )
+                }
+                className="px-2.5 py-1 text-xs font-medium bg-white text-slate-800 border border-slate-300 rounded-lg hover:bg-slate-50"
+              >
+                {t.borderColorBtn}
+              </button>
+            )}
+            {renderSectionPaletteButton('apartments', t.apartmentsHeader)}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setApartmentDrafts(building.apartments);
+                  setEditingApartments(true);
+                }}
+                className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 rounded-lg"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                {t.editApartments}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {activePaletteSection === 'apartments' && isAdmin && renderColorModeBar()}
+
+        <div className="p-5 grid grid-cols-1 md:grid-cols-3 gap-4">
+          {apartments.map((apt, index) => {
+            const isAptColorActive = activePaletteSection === 'apartments';
+            const aptSlotRowKeys = (slot: string) =>
+              apartments.map((a) => `cell:apartments:${slot}:${a.id}`);
+            const aptColKeys = ['card', 'label', 'name', 'meta', 'total'].map(
+              (s) => `cell:apartments:${s}:${apt.id}`
+            );
+            const editingName =
+              inlineEdit?.kind === 'apt_name' && inlineEdit.aptId === apt.id;
+            const editingSqm =
+              inlineEdit?.kind === 'apt_sqm' && inlineEdit.aptId === apt.id;
+            const editingPers =
+              inlineEdit?.kind === 'apt_persons' && inlineEdit.aptId === apt.id;
+
+            return (
+              <div
+                key={apt.id}
+                onClick={(e) =>
+                  handleStyleTargetClick(
+                    e,
+                    'apartments',
+                    `cell:apartments:card:${apt.id}`,
+                    `${t.apartment} ${index + 1} (${apt.name}) · ${t.cardTargetSuffix}`,
+                    aptSlotRowKeys('card'),
+                    aptColKeys
+                  )
+                }
+                className={`border border-slate-200 rounded-lg p-4 flex items-center justify-between bg-slate-50/50 ${
+                  isAptColorActive
+                    ? 'cursor-pointer hover:ring-2 hover:ring-amber-400'
+                    : ''
+                }`}
+                style={{
+                  ...getStyle(`cell:apartments:card:${apt.id}`),
+                  ...getBorderStyle('apartments'),
+                }}
+              >
+                <div>
+                  <div
+                    onClick={(e) =>
+                      handleStyleTargetClick(
+                        e,
+                        'apartments',
+                        `cell:apartments:label:${apt.id}`,
+                        `${t.apartment} ${index + 1} · ${t.cellTargetSuffix}`,
+                        aptSlotRowKeys('label'),
+                        aptColKeys
+                      )
+                    }
+                    className={`text-xs opacity-75 ${
+                      isAptColorActive ? 'cursor-pointer hover:underline' : ''
+                    }`}
+                    style={getStyle(`cell:apartments:label:${apt.id}`)}
+                  >
+                    {t.apartment} {index + 1}
+                  </div>
+                  {editingName && !isAptColorActive ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        autoFocus
+                        value={inlineEdit.value}
+                        onChange={(e) =>
+                          setInlineEdit({ ...inlineEdit, value: e.target.value })
+                        }
+                        onBlur={commitInlineEdit}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitInlineEdit();
+                          if (e.key === 'Escape') setInlineEdit(null);
+                        }}
+                        className="px-2 py-0.5 text-sm font-bold border border-slate-400 rounded bg-white text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          commitInlineEdit();
+                        }}
+                        className="px-2 py-0.5 text-[11px] font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 shrink-0"
+                      >
+                        {t.save}
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      onClick={(e) => {
+                        if (isAptColorActive) {
+                          handleStyleTargetClick(
+                            e,
+                            'apartments',
+                            `cell:apartments:name:${apt.id}`,
+                            `${apt.name} · ${t.cellTargetSuffix}`,
+                            aptSlotRowKeys('name'),
+                            aptColKeys
+                          );
+                        } else if (isAdmin) {
+                          e.stopPropagation();
+                          setInlineEdit({
+                            kind: 'apt_name',
+                            aptId: apt.id,
+                            value: apt.name,
+                          });
+                        }
+                      }}
+                      className={`text-base font-bold ${
+                        isAptColorActive
+                          ? 'cursor-pointer hover:underline'
+                          : isAdmin
+                            ? 'cursor-text hover:underline'
+                            : ''
+                      }`}
+                      style={getStyle(`cell:apartments:name:${apt.id}`)}
+                    >
+                      {apt.name}
+                    </div>
+                  )}
+
+                  <div
+                    onClick={(e) =>
+                      handleStyleTargetClick(
+                        e,
+                        'apartments',
+                        `cell:apartments:meta:${apt.id}`,
+                        `${apt.name} (m² / ${t.persons}) · ${t.cellTargetSuffix}`,
+                        aptSlotRowKeys('meta'),
+                        aptColKeys
+                      )
+                    }
+                    className={`text-xs opacity-85 font-mono-num mt-0.5 flex items-center gap-1.5 flex-wrap ${
+                      isAptColorActive ? 'cursor-pointer hover:underline' : ''
+                    }`}
+                    style={getStyle(`cell:apartments:meta:${apt.id}`)}
+                  >
+                    {editingSqm && !isAptColorActive ? (
+                      <span className="inline-flex items-center gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          autoFocus
+                          value={inlineEdit.value}
+                          onChange={(e) =>
+                            setInlineEdit({ ...inlineEdit, value: e.target.value })
+                          }
+                          onBlur={commitInlineEdit}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitInlineEdit();
+                            if (e.key === 'Escape') setInlineEdit(null);
+                          }}
+                          className="w-16 px-1.5 py-0.5 border border-slate-400 rounded bg-white text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            commitInlineEdit();
+                          }}
+                          className="px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700"
+                        >
+                          {t.save}
+                        </button>
+                      </span>
+                    ) : (
+                      <span
+                        onClick={(e) => {
+                          if (!isAptColorActive && isAdmin) {
+                            e.stopPropagation();
+                            setInlineEdit({
+                              kind: 'apt_sqm',
+                              aptId: apt.id,
+                              value: String(apt.sqm),
+                            });
+                          }
+                        }}
+                        className={!isAptColorActive && isAdmin ? 'cursor-text hover:underline' : ''}
+                      >
+                        {formatNumber(apt.sqm)} m²
+                      </span>
+                    )}
+                    <span>·</span>
+                    {editingPers && !isAptColorActive ? (
+                      <span className="inline-flex items-center gap-1">
+                        <input
+                          type="number"
+                          min={0}
+                          autoFocus
+                          value={inlineEdit.value}
+                          onChange={(e) =>
+                            setInlineEdit({ ...inlineEdit, value: e.target.value })
+                          }
+                          onBlur={commitInlineEdit}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitInlineEdit();
+                            if (e.key === 'Escape') setInlineEdit(null);
+                          }}
+                          className="w-12 px-1.5 py-0.5 border border-slate-400 rounded bg-white text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            commitInlineEdit();
+                          }}
+                          className="px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700"
+                        >
+                          {t.save}
+                        </button>
+                      </span>
+                    ) : (
+                      <span
+                        onClick={(e) => {
+                          if (!isAptColorActive && isAdmin) {
+                            e.stopPropagation();
+                            setInlineEdit({
+                              kind: 'apt_persons',
+                              aptId: apt.id,
+                              value: String(apt.persons),
+                            });
+                          }
+                        }}
+                        className={!isAptColorActive && isAdmin ? 'cursor-text hover:underline' : ''}
+                      >
+                        {apt.persons} {t.persons}
+                      </span>
+                    )}
+                    <span>·</span>
+                    <span>
+                      {apt.units} {t.units}
+                    </span>
+                  </div>
+                </div>
+                <div
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      'apartments',
+                      `cell:apartments:total:${apt.id}`,
+                      `${apt.name} · ${t.monthlyTotal}`,
+                      apartments.map((a) => `cell:apartments:total:${a.id}`),
+                      ['card', 'label', 'name', 'meta', 'total'].map(
+                        (s) => `cell:apartments:${s}:${apt.id}`
+                      )
+                    )
+                  }
+                  className={`text-right ${
+                    isAptColorActive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400 rounded p-1' : ''
+                  }`}
+                  style={getStyle(`cell:apartments:total:${apt.id}`)}
+                >
+                  <div className="text-[11px] opacity-75">{t.monthlyTotal}</div>
+                  <div className="text-sm font-bold font-mono-num">
+                    {formatEur(monthlyCalc.apartmentTotals[apt.id] ?? 0)}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 1. Monthly Nebenkosten */}
+      {renderCostTable(
+        'monthly',
+        `${t.monthlyTitle} · ${t.yearLabel} ${selectedYear}`,
+        t.monthlySubtitle,
+        monthlyCalc,
+        true
+      )}
+
+      {/* 2. Quarterly / 3 Monate Nebenkosten */}
+      {renderCostTable(
+        'quarterly',
+        `${t.quarterlyTitle} · ${t.yearLabel} ${selectedYear}`,
+        t.quarterlySubtitle,
+        quarterlyCalc,
+        true
+      )}
+
+      {/* 3B. Quarterly Payment Breakdown (Q1-Q4) */}
+      <section
+        className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        style={getBorderStyle('quartalzahl')}
+      >
+        <div
+          onClick={(e) =>
+            handleStyleTargetClick(
+              e,
+              'quartalzahl',
+              'header:quartalzahl',
+              `${t.quartalZahlTitle} · ${t.headerTargetSuffix}`
+            )
+          }
+          className={`px-5 py-3.5 border-b border-slate-200 flex items-center justify-between ${
+            activePaletteSection === 'quartalzahl'
+              ? 'cursor-pointer ring-1 ring-inset ring-amber-400'
+              : ''
+          }`}
+          style={{
+            ...getStyle('header:quartalzahl', {
+              backgroundColor: '#14532d',
+              color: '#ffffff',
+            }),
+            ...getBorderStyle('quartalzahl'),
+          }}
+        >
+          <div>
+            <h2 className="text-base font-bold">
+              {t.quartalZahlTitle} · {t.yearLabel} {selectedYear}
+            </h2>
+            <span className="text-xs opacity-85">{t.quartalZahlSubtitle}</span>
+          </div>
+          <div className="flex items-center gap-2 no-print">
+            {activePaletteSection === 'quartalzahl' && isAdmin && (
+              <button
+                type="button"
+                onClick={(e) =>
+                  handleStyleTargetClick(
+                    e,
+                    'quartalzahl',
+                    'border:quartalzahl',
+                    `${t.quartalZahlTitle} · ${t.borderColorBtn}`
+                  )
+                }
+                className="px-2.5 py-1 text-xs font-medium bg-white text-slate-800 border border-slate-300 rounded-lg hover:bg-slate-50"
+              >
+                {t.borderColorBtn}
+              </button>
+            )}
+            {renderSectionPaletteButton('quartalzahl', t.quartalZahlTitle)}
+          </div>
+        </div>
+
+        {activePaletteSection === 'quartalzahl' && isAdmin && renderColorModeBar()}
+
+        {(() => {
+          const getQzRowKeys = (
+            rowId: 'th' | 'q1' | 'q2' | 'q3' | 'q4' | 'summary'
+          ): string[] => {
+            if (rowId === 'th') {
+              return [
+                'cell:quartalzahl:th:quarter',
+                'cell:quartalzahl:th:total',
+                ...apartments.map((a) => `cell:quartalzahl:th:${a.id}`),
+              ];
+            }
+            return [
+              `row:quartalzahl:${rowId}`,
+              `cell:quartalzahl:${rowId}:label`,
+              `cell:quartalzahl:${rowId}:total`,
+              ...apartments.map((a) => `cell:quartalzahl:${rowId}:${a.id}`),
+            ];
+          };
+          const getQzColKeys = (colId: string): string[] => {
+            const thKey =
+              colId === 'label'
+                ? 'cell:quartalzahl:th:quarter'
+                : `cell:quartalzahl:th:${colId}`;
+            return [
+              thKey,
+              ...[1, 2, 3, 4].map((q) => `cell:quartalzahl:q${q}:${colId}`),
+              `cell:quartalzahl:summary:${colId}`,
+            ];
+          };
+
+          return (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm border-collapse">
+            <thead>
+              <tr
+                className="bg-slate-50 text-slate-600 text-xs border-b border-slate-200"
+                style={getBorderStyle('quartalzahl')}
+              >
+                <th
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      'quartalzahl',
+                      'cell:quartalzahl:th:quarter',
+                      `${t.quartalZahlTitle} · ${t.quarterLabel}`,
+                      getQzRowKeys('th'),
+                      getQzColKeys('label')
+                    )
+                  }
+                  className={`text-left font-semibold px-4 py-2.5 border-r border-slate-200 ${
+                    activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                  }`}
+                  style={{
+                    ...getStyle('cell:quartalzahl:th:quarter'),
+                    ...getBorderStyle('quartalzahl'),
+                  }}
+                >
+                  {t.quarterLabel}
+                </th>
+                <th
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      'quartalzahl',
+                      'cell:quartalzahl:th:total',
+                      `${t.quartalZahlTitle} · ${t.total}`,
+                      getQzRowKeys('th'),
+                      getQzColKeys('total')
+                    )
+                  }
+                  className={`text-right font-semibold px-4 py-2.5 border-r border-slate-200 ${
+                    activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                  }`}
+                  style={{
+                    ...getStyle('cell:quartalzahl:th:total'),
+                    ...getBorderStyle('quartalzahl'),
+                  }}
+                >
+                  {t.total}
+                </th>
+                {apartments.map((apt) => (
+                  <th
+                    key={apt.id}
+                    onClick={(e) =>
+                      handleStyleTargetClick(
+                        e,
+                        'quartalzahl',
+                        `cell:quartalzahl:th:${apt.id}`,
+                        `${t.quartalZahlTitle} · ${apt.name}`,
+                        getQzRowKeys('th'),
+                        getQzColKeys(apt.id)
+                      )
+                    }
+                    className={`text-right font-semibold px-4 py-2.5 border-r last:border-r-0 border-slate-200 ${
+                      activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                    }`}
+                    style={{
+                      ...getStyle(`cell:quartalzahl:th:${apt.id}`),
+                      ...getBorderStyle('quartalzahl'),
+                    }}
+                  >
+                    {apt.name}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {[1, 2, 3, 4].map((q) => {
+                const qKey = `q${q}` as 'q1' | 'q2' | 'q3' | 'q4';
+                return (
+                <tr
+                  key={q}
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      'quartalzahl',
+                      `row:quartalzahl:${qKey}`,
+                      `${q}. ${t.quarterLabel} · ${t.rowTargetSuffix}`,
+                      getQzRowKeys(qKey)
+                    )
+                  }
+                  className={`border-b border-slate-200 ${
+                    activePaletteSection === 'quartalzahl' ? 'cursor-pointer' : ''
+                  }`}
+                  style={{
+                    ...getStyle(`row:quartalzahl:${qKey}`),
+                    ...getBorderStyle('quartalzahl'),
+                  }}
+                >
+                  <td
+                    onClick={(e) =>
+                      handleStyleTargetClick(
+                        e,
+                        'quartalzahl',
+                        `cell:quartalzahl:${qKey}:label`,
+                        `${q}. ${t.quarterLabel} · ${t.cellTargetSuffix}`,
+                        getQzRowKeys(qKey),
+                        getQzColKeys('label')
+                      )
+                    }
+                    className={`px-4 py-2.5 font-medium border-r border-slate-200 ${
+                      activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                    }`}
+                    style={{
+                      ...getStyle(`cell:quartalzahl:${qKey}:label`),
+                      ...getBorderStyle('quartalzahl'),
+                    }}
+                  >
+                    {q}. {t.quarterLabel} ({t.quarterMonths[q - 1]})
+                  </td>
+                  <td
+                    onClick={(e) =>
+                      handleStyleTargetClick(
+                        e,
+                        'quartalzahl',
+                        `cell:quartalzahl:${qKey}:total`,
+                        `${q}. ${t.quarterLabel} · ${t.total}`,
+                        getQzRowKeys(qKey),
+                        getQzColKeys('total')
+                      )
+                    }
+                    className={`px-4 py-2.5 text-right font-mono-num border-r border-slate-200 ${
+                      activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                    }`}
+                    style={{
+                      ...getStyle(`cell:quartalzahl:${qKey}:total`),
+                      ...getBorderStyle('quartalzahl'),
+                    }}
+                  >
+                    {formatEur(quarterlyCalc.totalAmount / 4)}
+                  </td>
+                  {apartments.map((apt) => (
+                    <td
+                      key={apt.id}
+                      onClick={(e) =>
+                        handleStyleTargetClick(
+                          e,
+                          'quartalzahl',
+                          `cell:quartalzahl:${qKey}:${apt.id}`,
+                          `${q}. ${t.quarterLabel} · ${apt.name}`,
+                          getQzRowKeys(qKey),
+                          getQzColKeys(apt.id)
+                        )
+                      }
+                      className={`px-4 py-2.5 text-right font-mono-num border-r last:border-r-0 border-slate-200 ${
+                        activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                      }`}
+                      style={{
+                        ...getStyle(`cell:quartalzahl:${qKey}:${apt.id}`),
+                        ...getBorderStyle('quartalzahl'),
+                      }}
+                    >
+                      {formatEur((quarterlyCalc.apartmentTotals[apt.id] ?? 0) / 4)}
+                    </td>
+                  ))}
+                </tr>
+                );
+              })}
+              <tr
+                onClick={(e) =>
+                  handleStyleTargetClick(
+                    e,
+                    'quartalzahl',
+                    'row:quartalzahl:summary',
+                    `${t.quartalZahlTitle} · ${t.sumLabel}`,
+                    getQzRowKeys('summary')
+                  )
+                }
+                className={`bg-slate-100 font-semibold text-slate-900 ${
+                  activePaletteSection === 'quartalzahl' ? 'cursor-pointer' : ''
+                }`}
+                style={{
+                  ...getStyle('row:quartalzahl:summary'),
+                  ...getBorderStyle('quartalzahl'),
+                }}
+              >
+                <td
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      'quartalzahl',
+                      'cell:quartalzahl:summary:label',
+                      `${t.quartalZahlTitle} · ${t.sumLabel}`,
+                      getQzRowKeys('summary'),
+                      getQzColKeys('label')
+                    )
+                  }
+                  className={`px-4 py-3 border-r border-slate-200 ${
+                    activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                  }`}
+                  style={{
+                    ...getStyle('cell:quartalzahl:summary:label'),
+                    ...getBorderStyle('quartalzahl'),
+                  }}
+                >
+                  {t.sumLabel}
+                </td>
+                <td
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      'quartalzahl',
+                      'cell:quartalzahl:summary:total',
+                      `${t.quartalZahlTitle} · ${t.sumLabel} (${t.total})`,
+                      getQzRowKeys('summary'),
+                      getQzColKeys('total')
+                    )
+                  }
+                  className={`px-4 py-3 text-right font-mono-num border-r border-slate-200 ${
+                    activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                  }`}
+                  style={{
+                    ...getStyle('cell:quartalzahl:summary:total'),
+                    ...getBorderStyle('quartalzahl'),
+                  }}
+                >
+                  {formatEur(quarterlyCalc.totalAmount)}
+                </td>
+                {apartments.map((apt) => (
+                  <td
+                    key={apt.id}
+                    onClick={(e) =>
+                      handleStyleTargetClick(
+                        e,
+                        'quartalzahl',
+                        `cell:quartalzahl:summary:${apt.id}`,
+                        `${t.quartalZahlTitle} · ${t.sumLabel} (${apt.name})`,
+                        getQzRowKeys('summary'),
+                        getQzColKeys(apt.id)
+                      )
+                    }
+                    className={`px-4 py-3 text-right font-mono-num border-r last:border-r-0 border-slate-200 ${
+                      activePaletteSection === 'quartalzahl' ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''
+                    }`}
+                    style={{
+                      ...getStyle(`cell:quartalzahl:summary:${apt.id}`),
+                      ...getBorderStyle('quartalzahl'),
+                    }}
+                  >
+                    {formatEur(quarterlyCalc.apartmentTotals[apt.id] ?? 0)}
+                  </td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+          );
+        })()}
+      </section>
+
+      {/* 4. Guthaben / Nachzahlung */}
+      {renderCostTable(
+        'settlement',
+        `${t.settlementTitleGuthaben} / ${t.settlementTitleNachzahlung} · ${t.yearLabel} ${selectedYear}`,
+        `${t.settlementTitleGuthaben} (+) / ${t.settlementTitleNachzahlung} (−)`,
+        settlementCalc,
+        false,
+        settlementPersonsMap,
+        totalSettlementPersons
+      )}
+
+      {/* Modals */}
+      {activeColorTarget && (() => {
+        const targetKeys =
+          colorScope === 'row' && activeColorTarget.rowKeys?.length
+            ? activeColorTarget.rowKeys
+            : colorScope === 'col' && activeColorTarget.colKeys?.length
+              ? activeColorTarget.colKeys
+              : [activeColorTarget.key];
+        const scopeLabel =
+          colorScope === 'row' && activeColorTarget.rowKeys?.length
+            ? `${activeColorTarget.label} · ${t.colorScopeRow}`
+            : colorScope === 'col' && activeColorTarget.colKeys?.length
+              ? `${activeColorTarget.label} · ${t.colorScopeCol}`
+              : activeColorTarget.label;
+        return (
+          <ColorPopover
+            lang={lang}
+            targetLabel={scopeLabel}
+            currentStyle={yearData.cellStyles[activeColorTarget.key] || {}}
+            scope={colorScope}
+            hasRowScope={Boolean(activeColorTarget.rowKeys?.length)}
+            hasColScope={Boolean(activeColorTarget.colKeys?.length)}
+            onScopeChange={setColorScope}
+            onChange={(next) => updateCellStylesBatch(targetKeys, next)}
+            onReset={() => resetCellStylesBatch(targetKeys)}
+            onClose={() => setActiveColorTarget(null)}
+          />
+        );
+      })()}
+
+      {showScanner && (
+        <RechnungScannerModal
+          activeYear={selectedYear}
+          onApply={handleApplyScannedInvoice}
+          onClose={() => setShowScanner(false)}
+        />
+      )}
+
+      {/* Add New Year Modal */}
+      {showAddYear && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-sm p-6 space-y-4 shadow-xl">
+            <h3 className="text-base font-bold text-slate-900">
+              {t.addYearTitle}
+            </h3>
+            <label className="block space-y-1 text-sm">
+              <span className="text-xs font-medium text-slate-600">{t.yearLabel}</span>
+              <input
+                type="number"
+                min={2020}
+                max={2050}
+                value={newYearInput}
+                onChange={(e) => setNewYearInput(e.target.value)}
+                placeholder={t.addYearPlaceholder}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
+              />
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAddYear(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const yr = parseInt(newYearInput, 10);
+                  if (yr >= 2000 && yr <= 2100) {
+                    await onAddYear(yr);
+                    setShowAddYear(false);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800"
+              >
+                {t.create}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Row Edit Modal */}
+      {editingRowTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4 shadow-xl">
+            <h3 className="text-base font-semibold text-slate-900">
+              {t.editItem}
+            </h3>
+            <div className="space-y-3 text-sm">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-slate-600">{t.itemNameLabel}</span>
+                <input
+                  type="text"
+                  value={editingRowTarget.item.label}
+                  onChange={(e) =>
+                    setEditingRowTarget({
+                      ...editingRowTarget,
+                      item: { ...editingRowTarget.item, label: e.target.value },
+                    })
+                  }
+                  placeholder={lang === 'de' ? 'z.B. Gas, Abwasser, Strom...' : 'Örn. Doğalgaz, Atık Su...'}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-slate-600">{t.amountEurLabel}</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={editingRowTarget.item.amount}
+                  onChange={(e) =>
+                    setEditingRowTarget({
+                      ...editingRowTarget,
+                      item: {
+                        ...editingRowTarget.item,
+                        amount: parseFloat(e.target.value) || 0,
+                      },
+                    })
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-slate-600">
+                  {t.colDistribution}
+                </span>
+                <select
+                  value={editingRowTarget.item.distributionKey}
+                  onChange={(e) =>
+                    setEditingRowTarget({
+                      ...editingRowTarget,
+                      item: {
+                        ...editingRowTarget.item,
+                        distributionKey: e.target.value as DistributionKey,
+                      },
+                    })
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="daire">{t.distApartment}</option>
+                  <option value="m2">{t.distSqm}</option>
+                  <option value="kisi">{t.distPerson}</option>
+                </select>
+              </label>
+
+              {editingRowTarget.section === 'settlement' && (
+                <div className="space-y-1">
+                  <span className="text-xs font-medium text-slate-600">
+                    {t.settlementTitleGuthaben} / {t.settlementTitleNachzahlung}
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingRowTarget({
+                          ...editingRowTarget,
+                          item: {
+                            ...editingRowTarget.item,
+                            settlementType: 'guthaben',
+                          },
+                        })
+                      }
+                      className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                        (editingRowTarget.item.settlementType ?? yearData.settlementMode) ===
+                        'guthaben'
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      + {t.settlementTitleGuthaben}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingRowTarget({
+                          ...editingRowTarget,
+                          item: {
+                            ...editingRowTarget.item,
+                            settlementType: 'nachzahlung',
+                          },
+                        })
+                      }
+                      className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                        (editingRowTarget.item.settlementType ?? yearData.settlementMode) ===
+                        'nachzahlung'
+                          ? 'bg-rose-600 text-white border-rose-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      − {t.settlementTitleNachzahlung}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Receipt photo attachment row */}
+              <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                <span className="text-xs font-medium text-slate-600 block">
+                  {lang === 'de' ? 'Rechnung / Beleg Foto' : 'Fatura / Fiş Fotoğrafı'}
+                </span>
+                <input
+                  ref={modalCameraInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!f || !editingRowTarget) return;
+                    const exists =
+                      yearData[
+                        editingRowTarget.section === 'monthly'
+                          ? 'monthlyItems'
+                          : editingRowTarget.section === 'quarterly'
+                            ? 'quarterlyItems'
+                            : 'settlementItems'
+                      ].some((x) => x.id === editingRowTarget.item.id);
+                    if (exists) {
+                      await handleRowReceiptUpload(
+                        editingRowTarget.section,
+                        editingRowTarget.item,
+                        f
+                      );
+                    } else {
+                      setUploadingReceiptItemId(editingRowTarget.item.id);
+                      try {
+                        const receiptId = await uploadReceiptPhoto({
+                          source: 'nebenkosten',
+                          refId: editingRowTarget.item.id,
+                          label: `${editingRowTarget.item.label || editingRowTarget.section} (${selectedYear})`,
+                          file: f,
+                          userId,
+                        });
+                        setEditingRowTarget({
+                          ...editingRowTarget,
+                          item: { ...editingRowTarget.item, receiptId },
+                        });
+                      } catch (err) {
+                        console.error('Receipt upload failed:', err);
+                      } finally {
+                        setUploadingReceiptItemId(null);
+                      }
+                    }
+                  }}
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={uploadingReceiptItemId === editingRowTarget.item.id}
+                    onClick={() => modalCameraInputRef.current?.click()}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border disabled:opacity-50 ${
+                      editingRowTarget.item.receiptId
+                        ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    {uploadingReceiptItemId === editingRowTarget.item.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Camera className="w-3.5 h-3.5" />
+                    )}
+                    {editingRowTarget.item.receiptId
+                      ? lang === 'de'
+                        ? 'Foto ersetzen'
+                        : 'Fotoğrafı Değiştir'
+                      : lang === 'de'
+                        ? 'Rechnung fotografieren'
+                        : 'Fatura Fotoğrafı Çek / Seç'}
+                  </button>
+                  {editingRowTarget.item.receiptId && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setViewerTarget({
+                            section: editingRowTarget.section,
+                            item: editingRowTarget.item,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        {lang === 'de' ? 'Ansehen' : 'Gör'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleRowReceiptDelete(
+                            editingRowTarget.section,
+                            editingRowTarget.item
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg text-rose-700 border border-rose-200 hover:bg-rose-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        {t.deleteBtn}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingRowTarget(null)}
+                className="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveRowEdit}
+                className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800"
+              >
+                {t.save}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Apartments Edit Modal */}
+      {editingApartments && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+            <h3 className="text-base font-semibold text-slate-900">
+              {t.apartmentsHeader}
+            </h3>
+            <div className="space-y-3">
+              {apartmentDrafts.map((apt, idx) => (
+                <div
+                  key={apt.id}
+                  className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3 border border-slate-200 rounded-lg bg-slate-50"
+                >
+                  <label className="space-y-1">
+                    <span className="text-xs text-slate-600">
+                      {t.apartment} {idx + 1}
+                    </span>
+                    <input
+                      type="text"
+                      value={apt.name}
+                      onChange={(e) =>
+                        setApartmentDrafts(
+                          apartmentDrafts.map((a, i) =>
+                            i === idx ? { ...a, name: e.target.value } : a
+                          )
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded bg-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-xs text-slate-600">m²</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={apt.sqm}
+                      onChange={(e) =>
+                        setApartmentDrafts(
+                          apartmentDrafts.map((a, i) =>
+                            i === idx
+                              ? { ...a, sqm: parseFloat(e.target.value) || 0 }
+                              : a
+                          )
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded bg-white font-mono-num"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-xs text-slate-600">{t.persons}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={apt.persons}
+                      onChange={(e) =>
+                        setApartmentDrafts(
+                          apartmentDrafts.map((a, i) =>
+                            i === idx
+                              ? { ...a, persons: parseInt(e.target.value, 10) || 0 }
+                              : a
+                          )
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded bg-white font-mono-num"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-xs text-slate-600">{t.units}</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={apt.units}
+                      onChange={(e) =>
+                        setApartmentDrafts(
+                          apartmentDrafts.map((a, i) =>
+                            i === idx
+                              ? { ...a, units: parseInt(e.target.value, 10) || 1 }
+                              : a
+                          )
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded bg-white font-mono-num"
+                    />
+                  </label>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingApartments(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await onSaveBuilding({
+                    ...building,
+                    apartments: apartmentDrafts,
+                  });
+                  setEditingApartments(false);
+                }}
+                className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800"
+              >
+                {t.save}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Providers Edit Modal */}
+      {editingProviders && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+            <h3 className="text-base font-semibold text-slate-900">
+              {t.providersTitle}
+            </h3>
+            <div className="space-y-3">
+              {providerDrafts.map((prov, idx) => (
+                <div
+                  key={prov.id}
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 border border-slate-200 rounded-lg bg-slate-50"
+                >
+                  <label className="space-y-1">
+                    <span className="text-xs text-slate-600">{t.colProvider}</span>
+                    <input
+                      type="text"
+                      value={prov.providerName}
+                      onChange={(e) =>
+                        setProviderDrafts(
+                          providerDrafts.map((p, i) =>
+                            i === idx ? { ...p, providerName: e.target.value } : p
+                          )
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded bg-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-xs text-slate-600">{t.colCategory}</span>
+                    <input
+                      type="text"
+                      value={prov.categoryLabel}
+                      onChange={(e) =>
+                        setProviderDrafts(
+                          providerDrafts.map((p, i) =>
+                            i === idx ? { ...p, categoryLabel: e.target.value } : p
+                          )
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded bg-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-xs text-slate-600">{t.colCustomerNo}</span>
+                    <input
+                      type="text"
+                      value={prov.kundennummer}
+                      onChange={(e) =>
+                        setProviderDrafts(
+                          providerDrafts.map((p, i) =>
+                            i === idx ? { ...p, kundennummer: e.target.value } : p
+                          )
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded bg-white font-mono-num"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-xs text-slate-600">
+                      {lang === 'de' ? 'Bank' : 'Banka'}
+                    </span>
+                    <input
+                      type="text"
+                      value={prov.bankName}
+                      onChange={(e) =>
+                        setProviderDrafts(
+                          providerDrafts.map((p, i) =>
+                            i === idx ? { ...p, bankName: e.target.value } : p
+                          )
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded bg-white"
+                    />
+                  </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-xs text-slate-600">IBAN</span>
+                    <input
+                      type="text"
+                      value={prov.iban}
+                      onChange={(e) =>
+                        setProviderDrafts(
+                          providerDrafts.map((p, i) =>
+                            i === idx ? { ...p, iban: e.target.value } : p
+                          )
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded bg-white font-mono-num"
+                    />
+                  </label>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingProviders(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await onSaveBuilding({
+                    ...building,
+                    providers: providerDrafts,
+                  });
+                  setEditingProviders(false);
+                }}
+                className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800"
+              >
+                {t.save}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Hidden quick row camera/file input */}
+      <input
+        ref={rowCameraInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          const target = pendingRowUploadRef.current;
+          e.target.value = '';
+          if (target && f) {
+            handleRowReceiptUpload(target.section, target.item, f);
+          }
+        }}
+      />
+
+      {/* Receipt Lightbox Viewer */}
+      {viewerTarget?.item.receiptId && (
+        <ReceiptViewerModal
+          lang={lang}
+          receiptId={viewerTarget.item.receiptId}
+          title={`${localizeCostLabel(viewerTarget.item.label, lang)} · ${selectedYear}`}
+          isAdmin={isAdmin}
+          onReplaceFile={async (file) => {
+            await handleRowReceiptUpload(
+              viewerTarget.section,
+              viewerTarget.item,
+              file
+            );
+          }}
+          onDeleteReceipt={async () => {
+            await handleRowReceiptDelete(viewerTarget.section, viewerTarget.item);
+            setViewerTarget(null);
+          }}
+          onClose={() => setViewerTarget(null)}
+        />
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,10 @@
+{
+  "name": "Nebenkosten",
+  "description": "3 daireli bina için modern Nebenkosten hesaplama, fatura fotoğrafı okuma, renk özelleştirme, üye onay sistemi ve Stadt Burscheid çöp takvimi.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

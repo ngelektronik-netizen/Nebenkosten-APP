@@ -1,0 +1,233 @@
+{
+  "entities": {
+    "BuildingConfig": {
+      "title": "BuildingConfig",
+      "description": "Configuration for Pastor-Löh-Str. 37 including apartments, square meters, residents, and utility provider IBAN/Kundennummer details.",
+      "type": "object",
+      "properties": {
+        "address": { "type": "string", "maxLength": 160 },
+        "city": { "type": "string", "maxLength": 80 },
+        "activeYear": { "type": "integer" },
+        "apartments": { "type": "array", "description": "Up to 10 apartment units" },
+        "providers": { "type": "array", "description": "Up to 15 utility providers with Kundennummer and IBAN" },
+        "cellStyles": { "type": "object", "description": "Optional custom color overrides for global chrome, Kasse, Info, and Login pages" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["address", "city", "activeYear", "apartments", "providers", "updatedAt", "updatedBy"]
+    },
+    "NebenkostenYear": {
+      "title": "NebenkostenYear",
+      "description": "Annual Nebenkosten data including monthly Abschläge, quarterly waste/household fees, Guthaben/Nachzahlung settlement, and custom cell/row/header colors.",
+      "type": "object",
+      "properties": {
+        "year": { "type": "integer" },
+        "monthlyItems": { "type": "array", "description": "Monthly utility Abschlag rows (max 30)" },
+        "quarterlyItems": { "type": "array", "description": "3-Month Nebenkosten rows (max 30)" },
+        "settlementMode": { "type": "string", "enum": ["guthaben", "nachzahlung"], "maxLength": 20 },
+        "settlementPersonOverrides": { "type": "object", "description": "Optional per-apartment person count overrides for settlement" },
+        "settlementItems": { "type": "array", "description": "Annual Guthaben/Nachzahlung rows (max 30)" },
+        "cellStyles": { "type": "object", "description": "Custom color overrides keyed by cell, row, border, or header ID" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["year", "monthlyItems", "quarterlyItems", "settlementMode", "settlementPersonOverrides", "settlementItems", "cellStyles", "updatedAt", "updatedBy"]
+    },
+    "WasteCalendarYear": {
+      "title": "WasteCalendarYear",
+      "description": "Annual waste collection duty rotation, weekly sidewalk snow-clearing schedule, custom colors, and holiday overrides for Burscheid.",
+      "type": "object",
+      "properties": {
+        "year": { "type": "integer" },
+        "monthlyAssignments": { "type": "object", "description": "Map of month 01-12 to apartment ID" },
+        "snowWeeklyAssignments": { "type": "object", "description": "Optional map of ISO week 01-53 to apartment ID for sidewalk snow clearing" },
+        "snowColor": { "type": "string", "maxLength": 32 },
+        "cellStyles": { "type": "object", "description": "Optional custom color overrides for calendar cells, headers, and borders" },
+        "customHolidays": { "type": "array", "description": "Optional custom holidays or school holiday adjustments (max 40)" },
+        "sourceLabel": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["year", "monthlyAssignments", "customHolidays", "sourceLabel", "updatedAt", "updatedBy"]
+    },
+    "WasteCalendarMonth": {
+      "title": "WasteCalendarMonth",
+      "description": "Waste pickup events for a specific month (01-12).",
+      "type": "object",
+      "properties": {
+        "monthKey": { "type": "string", "maxLength": 2, "pattern": "^(0[1-9]|1[0-2])$" },
+        "events": { "type": "array", "description": "Waste pickup events in this month (max 45)" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["monthKey", "events", "updatedAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Member registration and access approval request submitted to the building admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "apartmentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "note": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"], "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "apartmentId", "note", "status", "createdAt", "updatedAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Approved building member with read and print access.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "apartmentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["member"], "maxLength": 20 },
+        "status": { "type": "string", "enum": ["approved", "revoked"], "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "apartmentId", "role", "status", "createdAt", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Additional admin privilege record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "AdminSettings": {
+      "title": "AdminSettings",
+      "description": "Optional admin-defined secondary passcode hash for admin login verification.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "passwordHash": { "type": "string", "maxLength": 128 },
+        "salt": { "type": "string", "maxLength": 64 },
+        "enabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "passwordHash", "salt", "enabled", "updatedAt"]
+    },
+    "KasseEntry": {
+      "title": "KasseEntry",
+      "description": "Shared building treasury / cashbook transaction (income or expense) with short note.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["in", "out"], "maxLength": 10 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "note": { "type": "string", "maxLength": 300 },
+        "year": { "type": "integer" },
+        "receiptId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["id", "type", "amount", "date", "note", "year", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "Receipt": {
+      "title": "Receipt",
+      "description": "Compressed receipt or invoice photo (Rechnung) attached to a Kasse entry or Nebenkosten line item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "source": { "type": "string", "enum": ["kasse", "nebenkosten"], "maxLength": 20 },
+        "refId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "maxLength": 200 },
+        "imageDataUrl": { "type": "string", "maxLength": 750000 },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"], "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["id", "source", "refId", "label", "imageDataUrl", "mimeType", "createdAt", "createdBy"]
+    },
+    "InfoMessage": {
+      "title": "InfoMessage",
+      "description": "Shared real-time Info chatroom message posted by building admin or approved members.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "text": { "type": "string", "maxLength": 1500 },
+        "senderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 100 },
+        "senderRole": { "type": "string", "enum": ["admin", "member"], "maxLength": 20 },
+        "apartmentId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "text", "senderUid", "senderName", "senderRole", "apartmentId", "createdAt"]
+    },
+    "MemberPasscode": {
+      "title": "MemberPasscode",
+      "description": "App-specific passcode for approved building members (isolated from shared collections; readable only by owner and admin).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "passcode": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "enum": ["admin", "member"], "maxLength": 20 }
+      },
+      "required": ["uid", "passcode", "updatedAt", "updatedBy"]
+    }
+  },
+  "firestore": {
+    "/buildingConfig/{configId}": {
+      "schema": { "$ref": "#/entities/BuildingConfig" },
+      "description": "Building metadata, apartment sizes/occupants, and utility provider IBANs."
+    },
+    "/nebenkostenYears/{yearId}": {
+      "schema": { "$ref": "#/entities/NebenkostenYear" },
+      "description": "Annual Nebenkosten sheets and custom cell/header/border color configuration."
+    },
+    "/wasteCalendarYears/{yearId}": {
+      "schema": { "$ref": "#/entities/WasteCalendarYear" },
+      "description": "Annual waste rotation schedule and custom holiday markers."
+    },
+    "/wasteCalendarYears/{yearId}/months/{monthId}": {
+      "schema": { "$ref": "#/entities/WasteCalendarMonth" },
+      "description": "Monthly waste pickup dates for Burscheid."
+    },
+    "/accessRequests/{uid}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Pending, approved, or rejected member access requests."
+    },
+    "/members/{uid}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Approved building members granted read and print access."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role grants."
+    },
+    "/adminSettings/{uid}": {
+      "schema": { "$ref": "#/entities/AdminSettings" },
+      "description": "Admin-defined secondary password settings."
+    },
+    "/kasseEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/KasseEntry" },
+      "description": "Building cashbook / Kasse inflows and outflows."
+    },
+    "/receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/Receipt" },
+      "description": "Compressed receipt/invoice photos lazy-loaded on demand when clicked."
+    },
+    "/infoMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/InfoMessage" },
+      "description": "Shared real-time Info chatroom messages between admin and all approved members."
+    },
+    "/memberPasscodes/{uid}": {
+      "schema": { "$ref": "#/entities/MemberPasscode" },
+      "description": "Isolated app access passcodes for approved members, accessible only to the member and admin."
+    }
+  }
+}

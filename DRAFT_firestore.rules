@@ -1,0 +1,233 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'ngelektronik@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isApprovedMember() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/members/$(request.auth.uid)).data.status == 'approved';
+    }
+
+    function isValidBuildingConfig(data) {
+      return data.keys().hasAll(['address', 'city', 'activeYear', 'apartments', 'providers', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['address', 'city', 'activeYear', 'apartments', 'providers', 'updatedAt', 'updatedBy']) &&
+        data.address is string && data.address.size() >= 1 && data.address.size() <= 160 &&
+        data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+        data.activeYear is int && data.activeYear >= 2000 && data.activeYear <= 2100 &&
+        data.apartments is list && data.apartments.size() >= 1 && data.apartments.size() <= 10 &&
+        data.apartments[0] is map &&
+        data.providers is list && data.providers.size() <= 15 &&
+        (data.providers.size() == 0 || data.providers[0] is map) &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy);
+    }
+
+    function isValidNebenkostenYear(data) {
+      return data.keys().hasAll(['year', 'monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'cellStyles', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['year', 'monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'cellStyles', 'updatedAt', 'updatedBy']) &&
+        data.year is int && data.year >= 2000 && data.year <= 2100 &&
+        data.monthlyItems is list && data.monthlyItems.size() <= 30 &&
+        (data.monthlyItems.size() == 0 || data.monthlyItems[0] is map) &&
+        data.quarterlyItems is list && data.quarterlyItems.size() <= 30 &&
+        (data.quarterlyItems.size() == 0 || data.quarterlyItems[0] is map) &&
+        data.settlementMode is string && data.settlementMode in ['guthaben', 'nachzahlung'] &&
+        data.settlementPersonOverrides is map && data.settlementPersonOverrides.size() <= 15 &&
+        data.settlementItems is list && data.settlementItems.size() <= 30 &&
+        (data.settlementItems.size() == 0 || data.settlementItems[0] is map) &&
+        data.cellStyles is map && data.cellStyles.size() <= 300 &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy);
+    }
+
+    function isValidWasteCalendarYear(data) {
+      return data.keys().hasAll(['year', 'monthlyAssignments', 'customHolidays', 'sourceLabel', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['year', 'monthlyAssignments', 'customHolidays', 'sourceLabel', 'updatedAt', 'updatedBy']) &&
+        data.year is int && data.year >= 2000 && data.year <= 2100 &&
+        data.monthlyAssignments is map && data.monthlyAssignments.size() <= 12 &&
+        data.customHolidays is list && data.customHolidays.size() <= 40 &&
+        (data.customHolidays.size() == 0 || data.customHolidays[0] is map) &&
+        data.sourceLabel is string && data.sourceLabel.size() <= 160 &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy);
+    }
+
+    function isValidWasteCalendarMonth(data) {
+      return data.keys().hasAll(['monthKey', 'events', 'updatedAt']) &&
+        data.keys().hasOnly(['monthKey', 'events', 'updatedAt']) &&
+        data.monthKey is string && data.monthKey.size() == 2 && data.monthKey.matches('^(0[1-9]|1[0-2])$') &&
+        data.events is list && data.events.size() <= 45 &&
+        (data.events.size() == 0 || data.events[0] is map) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAccessRequest(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'apartmentId', 'note', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'apartmentId', 'note', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        isValidId(data.apartmentId) && data.apartmentId.size() <= 64 &&
+        data.note is string && data.note.size() <= 400 &&
+        data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'apartmentId', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'apartmentId', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        isValidId(data.apartmentId) && data.apartmentId.size() <= 64 &&
+        data.role is string && data.role == 'member' &&
+        data.status is string && data.status in ['approved', 'revoked'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    match /buildingConfig/{configId} {
+      allow get: if isValidId(configId) && (isAdmin() || isApprovedMember());
+      allow list: if isAdmin() || isApprovedMember();
+      allow create: if isAdmin() && isValidId(configId) && isValidBuildingConfig(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(configId) && isValidBuildingConfig(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['address', 'city', 'activeYear', 'apartments', 'providers', 'updatedAt', 'updatedBy']);
+      allow delete: if isAdmin() && isValidId(configId);
+    }
+
+    match /nebenkostenYears/{yearId} {
+      allow get: if isValidId(yearId) && (isAdmin() || isApprovedMember());
+      allow list: if isAdmin() || isApprovedMember();
+      allow create: if isAdmin() && isValidId(yearId) && isValidNebenkostenYear(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(yearId) && isValidNebenkostenYear(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time &&
+        incoming().year == existing().year &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'cellStyles', 'updatedAt', 'updatedBy']);
+      allow delete: if isAdmin() && isValidId(yearId);
+    }
+
+    match /wasteCalendarYears/{yearId} {
+      allow get: if isValidId(yearId) && (isAdmin() || isApprovedMember());
+      allow list: if isAdmin() || isApprovedMember();
+      allow create: if isAdmin() && isValidId(yearId) && isValidWasteCalendarYear(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(yearId) && isValidWasteCalendarYear(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time &&
+        incoming().year == existing().year &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['monthlyAssignments', 'customHolidays', 'sourceLabel', 'updatedAt', 'updatedBy']);
+      allow delete: if isAdmin() && isValidId(yearId);
+
+      match /months/{monthId} {
+        allow get: if isValidId(yearId) && isValidId(monthId) && (isAdmin() || isApprovedMember());
+        allow list: if isValidId(yearId) && (isAdmin() || isApprovedMember());
+        allow create: if isAdmin() && isValidId(yearId) && isValidId(monthId) &&
+          exists(/databases/$(database)/documents/wasteCalendarYears/$(yearId)) &&
+          isValidWasteCalendarMonth(incoming()) && incoming().monthKey == monthId &&
+          incoming().updatedAt == request.time;
+        allow update: if isAdmin() && isValidId(yearId) && isValidId(monthId) &&
+          exists(/databases/$(database)/documents/wasteCalendarYears/$(yearId)) &&
+          isValidWasteCalendarMonth(incoming()) && incoming().monthKey == existing().monthKey &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['events', 'updatedAt']);
+        allow delete: if isAdmin() && isValidId(yearId) && isValidId(monthId);
+      }
+    }
+
+    match /accessRequests/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(uid) && uid == request.auth.uid &&
+        isValidAccessRequest(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(uid) && isValidAccessRequest(incoming()) && (
+        (isAdmin() &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'apartmentId', 'displayName', 'note', 'updatedAt'])
+        ) ||
+        (uid == request.auth.uid &&
+          existing().status in ['pending', 'rejected'] &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().status == 'pending' &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'apartmentId', 'note', 'status', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /members/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(uid) && isValidMember(incoming()) &&
+        incoming().uid == uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(uid) && isValidMember(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'apartmentId', 'status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(uid) && isValidAdminUser(incoming()) &&
+        incoming().uid == uid && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(uid) && uid != request.auth.uid;
+    }
+  }
+}
