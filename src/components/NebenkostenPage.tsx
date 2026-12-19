@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Edit3,
+  FileText,
   Image as ImageIcon,
   Loader2,
   Palette,
@@ -55,7 +56,15 @@ interface NebenkostenPageProps {
   onSaveYearData: (next: NebenkostenYearData) => Promise<void>;
   onOpenPrintModal: () => void;
   onOpenScreenshotModal?: () => void;
+  onOpenSteuerPrintModal?: () => void;
   onSync2026Colors?: () => Promise<void>;
+  isBlanko?: boolean;
+  onOpenBlanko?: () => void;
+  onExitBlanko?: () => void;
+  onSaveAsBlanko?: () => Promise<void>;
+  appCellStyles?: Record<string, CellStyleOverride>;
+  globalPaletteOpen?: boolean;
+  onPickAppColor?: (key: string, label: string) => void;
 }
 
 type SectionKey =
@@ -100,9 +109,19 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
   onSaveYearData,
   onOpenPrintModal,
   onOpenScreenshotModal,
+  onOpenSteuerPrintModal,
   onSync2026Colors,
+  isBlanko = false,
+  onOpenBlanko,
+  onExitBlanko,
+  onSaveAsBlanko,
+  appCellStyles = {},
+  globalPaletteOpen = false,
+  onPickAppColor,
 }) => {
   const t = useT(lang);
+  const [savingBlanko, setSavingBlanko] = useState(false);
+  const [savedBlankoMsg, setSavedBlankoMsg] = useState(false);
 
   // Per-section color palette mode (only the clicked section enters color edit mode)
   const [activePaletteSection, setActivePaletteSection] =
@@ -877,6 +896,20 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                   {t.persons}
                 </button>
               </>
+            )}
+
+            {section === 'settlement' && onOpenSteuerPrintModal && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenSteuerPrintModal();
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                {t.steuerBtn}
+              </button>
             )}
 
             {isColorActive && isAdmin && (
@@ -1971,31 +2004,105 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Blanko Template Mode Banner */}
+      {isBlanko && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950 no-print">
+          <div className="flex items-center gap-2 font-semibold">
+            <Palette className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>{t.blankoBanner}</span>
+          </div>
+          {onExitBlanko && (
+            <button
+              type="button"
+              onClick={onExitBlanko}
+              className="px-3 py-1.5 rounded-lg bg-white border border-amber-400 font-semibold text-amber-950 hover:bg-amber-100 whitespace-nowrap"
+            >
+              {t.backToYear} {selectedYear}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Workspace Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white border border-slate-200 rounded-xl px-5 py-4 no-print">
         <div className="flex flex-wrap items-center gap-4">
           <div>
-            <p className="text-xs text-slate-500">{t.buildingPeriod}</p>
+            <p className="text-xs text-slate-500">
+              {isBlanko ? t.blankoLabel : t.buildingPeriod}
+            </p>
             <h1 className="text-lg font-bold text-slate-900">
               {building.address} · {building.city}
             </h1>
           </div>
 
           <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg flex-wrap">
-            {availableYears.map((yr) => (
+            {availableYears.map((yr) => {
+              const yrOv = appCellStyles[`app:year:${yr}`];
+              const yrStyle: React.CSSProperties = yrOv
+                ? {
+                    ...(yrOv.bg ? { backgroundColor: yrOv.bg } : {}),
+                    ...(yrOv.text ? { color: yrOv.text } : {}),
+                    ...(yrOv.border ? { borderColor: yrOv.border } : {}),
+                  }
+                : {};
+              const active = !isBlanko && selectedYear === yr;
+              return (
+                <button
+                  key={yr}
+                  type="button"
+                  onClick={() => {
+                    if (globalPaletteOpen && isAdmin && onPickAppColor) {
+                      onPickAppColor(`app:year:${yr}`, `${t.yearLabel} ${yr}`);
+                      return;
+                    }
+                    if (isBlanko && onExitBlanko) onExitBlanko();
+                    onChangeYear(yr);
+                  }}
+                  style={yrStyle}
+                  className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 border ${
+                    active
+                      ? 'font-bold shadow-sm scale-105 ring-1 ring-slate-900/20 border-slate-300 bg-white text-slate-900'
+                      : 'font-medium border-transparent text-slate-600 hover:text-slate-900'
+                  } ${globalPaletteOpen && isAdmin ? 'ring-1 ring-dashed ring-amber-500 cursor-pointer' : ''}`}
+                >
+                  {yr}
+                </button>
+              );
+            })}
+            {isAdmin && onOpenBlanko && (
               <button
-                key={yr}
                 type="button"
-                onClick={() => onChangeYear(yr)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  selectedYear === yr
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                onClick={() => {
+                  if (globalPaletteOpen && onPickAppColor) {
+                    onPickAppColor('app:year:blanko', t.blankoLabel);
+                    return;
+                  }
+                  onOpenBlanko();
+                }}
+                style={
+                  appCellStyles['app:year:blanko']
+                    ? {
+                        ...(appCellStyles['app:year:blanko'].bg
+                          ? { backgroundColor: appCellStyles['app:year:blanko'].bg }
+                          : {}),
+                        ...(appCellStyles['app:year:blanko'].text
+                          ? { color: appCellStyles['app:year:blanko'].text }
+                          : {}),
+                        ...(appCellStyles['app:year:blanko'].border
+                          ? { borderColor: appCellStyles['app:year:blanko'].border }
+                          : {}),
+                      }
+                    : undefined
+                }
+                className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 border ${
+                  isBlanko
+                    ? 'font-bold shadow-sm scale-105 bg-amber-100 text-amber-950 border-amber-400'
+                    : 'font-semibold border-amber-200 bg-amber-50/70 text-amber-900 hover:bg-amber-100'
+                } ${globalPaletteOpen ? 'ring-1 ring-dashed ring-amber-500 cursor-pointer' : ''}`}
               >
-                {yr}
+                {t.blankoLabel}
               </button>
-            ))}
+            )}
             {isAdmin && (
               <button
                 type="button"
@@ -2049,6 +2156,33 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                 {t.scanInvoice}
               </button>
 
+              {!isBlanko && onSaveAsBlanko && (
+                <button
+                  type="button"
+                  disabled={savingBlanko}
+                  onClick={async () => {
+                    setSavingBlanko(true);
+                    try {
+                      await onSaveAsBlanko();
+                      setSavedBlankoMsg(true);
+                      setTimeout(() => setSavedBlankoMsg(false), 3000);
+                    } finally {
+                      setSavingBlanko(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-amber-300 text-amber-900 rounded-lg hover:bg-amber-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {savingBlanko ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : savedBlankoMsg ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  {savedBlankoMsg ? t.blankoSavedMsg : t.blankoSaveFromYear}
+                </button>
+              )}
+
               {onSync2026Colors && (
                 <button
                   type="button"
@@ -2072,7 +2206,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                   ) : (
                     <Palette className="w-3.5 h-3.5" />
                   )}
-                  {syncColorsMsg ? t.sync2026ColorsDone : t.sync2026Colors}
+                  {syncColorsMsg ? t.blankoApplyDone : t.blankoApplyAll}
                 </button>
               )}
             </>
@@ -2086,6 +2220,17 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
             >
               <ImageIcon className="w-3.5 h-3.5" />
               {t.screenshotBtn}
+            </button>
+          )}
+
+          {onOpenSteuerPrintModal && (
+            <button
+              type="button"
+              onClick={onOpenSteuerPrintModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 whitespace-nowrap shrink-0"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              {t.steuerBtn}
             </button>
           )}
 

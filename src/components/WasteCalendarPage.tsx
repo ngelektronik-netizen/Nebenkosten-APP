@@ -72,6 +72,9 @@ interface WasteCalendarPageProps {
   notificationNotice?: string | null;
   onToggleNotifications?: () => Promise<void>;
   onSendFamilyReminder?: (message: string) => Promise<void>;
+  appCellStyles?: Record<string, CellStyleOverride>;
+  globalPaletteOpen?: boolean;
+  onPickAppColor?: (key: string, label: string) => void;
 }
 
 type WasteSectionKey =
@@ -113,6 +116,9 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
   notificationNotice = null,
   onToggleNotifications,
   onSendFamilyReminder,
+  appCellStyles = {},
+  globalPaletteOpen = false,
+  onPickAppColor,
 }) => {
   const t = useT(lang);
   const isDe = lang === 'de';
@@ -887,42 +893,76 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
                   `${t.yearLabel} · ${t.cellTargetSuffix}`
                 )
               }
-              className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg"
+              className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg flex-wrap"
               style={getStyle('cell:wasteHeader:years')}
             >
-              {availableYears.map((yr) => (
-                <button
-                  key={yr}
-                  type="button"
-                  onClick={(e) => {
-                    if (activePaletteSection === 'wasteHeader') return;
-                    e.stopPropagation();
-                    onChangeYear(yr);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    selectedYear === yr
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {yr}
-                </button>
-              ))}
+              {availableYears.map((yr) => {
+                const yrOv = appCellStyles[`app:year:${yr}`];
+                const yrStyle: React.CSSProperties = yrOv
+                  ? {
+                      ...(yrOv.bg ? { backgroundColor: yrOv.bg } : {}),
+                      ...(yrOv.text ? { color: yrOv.text } : {}),
+                      ...(yrOv.border ? { borderColor: yrOv.border } : {}),
+                    }
+                  : {};
+                const active = selectedYear === yr;
+                return (
+                  <button
+                    key={yr}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (globalPaletteOpen && isAdmin && onPickAppColor) {
+                        onPickAppColor(`app:year:${yr}`, `${t.yearLabel} ${yr}`);
+                        return;
+                      }
+                      if (activePaletteSection === 'wasteHeader') return;
+                      onChangeYear(yr);
+                    }}
+                    style={yrStyle}
+                    className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 border ${
+                      active
+                        ? 'font-bold shadow-sm scale-105 ring-1 ring-slate-900/20 border-slate-300 bg-white text-slate-900'
+                        : 'font-medium border-transparent text-slate-600 hover:text-slate-900'
+                    } ${globalPaletteOpen && isAdmin ? 'ring-1 ring-dashed ring-amber-500 cursor-pointer' : ''}`}
+                  >
+                    {yr}
+                  </button>
+                );
+              })}
               {isAdmin && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setNewYearInput(
-                      String((availableYears[availableYears.length - 1] || 2027) + 1)
-                    );
-                    setShowAddYear(true);
-                  }}
-                  title={t.addYearTitle}
-                  className="px-2 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-white rounded-md transition-colors shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      const nextYr = selectedYear + 1;
+                      if (availableYears.includes(nextYr)) {
+                        onChangeYear(nextYr);
+                      } else {
+                        await onAddYear(nextYr);
+                      }
+                    }}
+                    title={`${selectedYear + 1} ${t.planNextYear}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    → {selectedYear + 1} {t.planNextYear}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setNewYearInput(
+                        String((availableYears[availableYears.length - 1] || 2027) + 1)
+                      );
+                      setShowAddYear(true);
+                    }}
+                    title={t.addYearTitle}
+                    className="px-2 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-white rounded-md transition-colors shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </>
               )}
             </div>
 

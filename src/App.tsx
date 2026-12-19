@@ -199,6 +199,10 @@ export default function App() {
   const [yearData, setYearData] = useState<NebenkostenYearData>(() =>
     createDefaultNebenkostenYear(2026)
   );
+  const [editingBlanko, setEditingBlanko] = useState(false);
+  const [blankoData, setBlankoData] = useState<NebenkostenYearData>(() => ({
+    ...createDefaultNebenkostenYear(2000),
+  }));
   const [previousYearData, setPreviousYearData] =
     useState<NebenkostenYearData | null>(null);
   const [calendarData, setCalendarData] = useState<WasteCalendarYearData>(() =>
@@ -207,6 +211,9 @@ export default function App() {
   const [wasteEvents, setWasteEvents] = useState<WasteEvent[]>([]);
   const [kasseEntries, setKasseEntries] = useState<KasseEntry[]>([]);
   const [infoMessages, setInfoMessages] = useState<InfoMessage[]>([]);
+  const [kasseToast, setKasseToast] = useState<string | null>(null);
+  const infoInitialLoadedRef = useRef(false);
+  const lastSeenInfoMsgIdRef = useRef<string | null>(null);
   const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
@@ -808,10 +815,12 @@ export default function App() {
     return unsub;
   }, [authReady, user, hasAppAccess]);
 
-  // 6c. Load Info Chatroom Messages (real-time for all approved members & admins)
+  // 6c. Load Info Chatroom Messages (real-time for all approved members & admins) + live Kasse alerts
   useEffect(() => {
     if (!authReady || !user || !hasAppAccess) {
       setInfoMessages([]);
+      infoInitialLoadedRef.current = false;
+      lastSeenInfoMsgIdRef.current = null;
       return;
     }
     const q = query(
@@ -824,6 +833,26 @@ export default function App() {
       (snap) => {
         const list = snap.docs.map((d) => d.data() as InfoMessage);
         setInfoMessages(list);
+
+        if (list.length > 0) {
+          const newest = list[0];
+          if (!infoInitialLoadedRef.current) {
+            infoInitialLoadedRef.current = true;
+            lastSeenInfoMsgIdRef.current = newest.id;
+          } else if (newest.id !== lastSeenInfoMsgIdRef.current) {
+            lastSeenInfoMsgIdRef.current = newest.id;
+            if (newest.senderUid !== user.uid && newest.text.startsWith('💶')) {
+              setKasseToast(newest.text);
+              sendBrowserNotification(
+                lang === 'de' ? 'Kasse aktualisiert' : 'Kasa Güncellendi',
+                newest.text,
+                `kasse_${newest.id}`
+              );
+            }
+          }
+        } else if (!infoInitialLoadedRef.current) {
+          infoInitialLoadedRef.current = true;
+        }
       },
       (err) => {
         try {
@@ -834,7 +863,25 @@ export default function App() {
       }
     );
     return unsub;
-  }, [authReady, user, hasAppAccess]);
+  }, [authReady, user, hasAppAccess, lang]);
+
+  // 6c-2. Load reusable Blanko template (stored inside nebenkostenYears/blanko with year: 2000)
+  useEffect(() => {
+    if (!authReady || !user || !hasAppAccess || !isAdmin) return;
+    const ref = doc(db, 'nebenkostenYears', 'blanko');
+    const unsub = onSnapshot(
+      ref,
+      (snap) => {
+        if (snap.exists()) {
+          setBlankoData(snap.data() as NebenkostenYearData);
+        }
+      },
+      () => {
+        // non-fatal if blanko doesn't exist yet
+      }
+    );
+    return unsub;
+  }, [authReady, user, hasAppAccess, isAdmin]);
 
   // 6d. Today/Tomorrow Waste Pickup Reminder Check (targeted to responsible family's members + Admin)
   useEffect(() => {
@@ -912,7 +959,7 @@ export default function App() {
           responsibleName,
         });
 
-        // Fire native browser Notification once per day when enabled & granted
+        // Fire native Android/Browser Notification once per day when enabled & granted
         if (
           typeof window !== 'undefined' &&
           'Notification' in window &&
@@ -922,11 +969,10 @@ export default function App() {
           const dedupeKey = `waste_notified_${hitDate}_${isToday ? 't' : 'tm'}`;
           if (localStorage.getItem(dedupeKey) !== '1') {
             localStorage.setItem(dedupeKey, '1');
-            new Notification(
+            await sendBrowserNotification(
               lang === 'de' ? 'Müllabfuhr-Erinnerung' : 'Çöp Çıkarma Hatırlatması',
-              {
-                body: `${isToday ? t.wasteAlertToday : t.wasteAlertTomorrow} ${labels.join(', ')} — ${t.wasteAlertResponsible} ${responsibleName}`,
-              }
+              `${isToday ? t.wasteAlertToday : t.wasteAlertTomorrow} ${labels.join(', ')} — ${t.wasteAlertResponsible} ${responsibleName}`,
+              dedupeKey
             );
           }
         }
@@ -940,10 +986,48 @@ export default function App() {
     };
   }, [authReady, user, hasAppAccess, isAdmin, memberRecord?.apartmentId, building.apartments, lang]);
 
+  const sendBrowserNotification = async (
+    title: string,
+    body: string,
+    tag?: string
+  ) => {
+    if (
+      typeof window === 'undefined' ||
+      !('Notification' in window) ||
+      Notification.permission !== 'granted' ||
+      localStorage.getItem('waste_notify_enabled') !== '1'
+    ) {
+      return;
+    }
+    try {
+      // Android Chrome PWA requires ServiceWorkerRegistration.showNotification()
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg && typeof reg.showNotification === 'function') {
+          await reg.showNotification(title, {
+            body,
+            icon: '/icons/icon-192x192.png',
+            badge: '/icons/icon-96x96.png',
+            tag: tag || 'nebenkosten-alert',
+          });
+          return;
+        }
+      }
+      new Notification(title, {
+        body,
+        icon: '/icons/icon-192x192.png',
+      });
+    } catch {
+      // non-fatal fallback
+    }
+  };
+
   const handleToggleNotifications = async () => {
     setNotificationNotice(null);
-    if (typeof window === 'undefined' || !('Notification' in window)) {
-      setNotificationNotice(t.notifyUnsupported);
+    if (typeof window === 'undefined') return;
+    const inIframe = window.self !== window.top;
+    if (!('Notification' in window)) {
+      setNotificationNotice(inIframe ? t.notifyIframe : t.notifyUnsupported);
       return;
     }
     if (notificationsEnabled) {
@@ -951,18 +1035,31 @@ export default function App() {
       setNotificationsEnabled(false);
       return;
     }
+    if (Notification.permission === 'denied') {
+      setNotificationsEnabled(false);
+      setNotificationNotice(t.notifyDenied);
+      return;
+    }
     try {
       const perm = await Notification.requestPermission();
       if (perm === 'granted') {
         localStorage.setItem('waste_notify_enabled', '1');
         setNotificationsEnabled(true);
-      } else {
+        await sendBrowserNotification(
+          'Nebenkosten_App',
+          t.notifyTestBody,
+          'nebenkosten-test'
+        );
+      } else if (perm === 'denied') {
         localStorage.setItem('waste_notify_enabled', '0');
         setNotificationsEnabled(false);
-        setNotificationNotice(t.notifyUnsupported);
+        setNotificationNotice(inIframe ? t.notifyIframe : t.notifyDenied);
+      } else {
+        setNotificationsEnabled(false);
+        setNotificationNotice(inIframe ? t.notifyIframe : t.notifyUnsupported);
       }
     } catch {
-      setNotificationNotice(t.notifyUnsupported);
+      setNotificationNotice(inIframe ? t.notifyIframe : t.notifyUnsupported);
     }
   };
 
@@ -1138,6 +1235,41 @@ export default function App() {
     }
   };
 
+  const notifyKasseEvent = async (
+    kind: 'in' | 'out' | 'update' | 'delete',
+    details: { type: KasseEntryType; amount: number; date: string; note: string }
+  ) => {
+    const amountStr = details.amount.toLocaleString(
+      lang === 'de' ? 'de-DE' : 'tr-TR',
+      { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+    );
+    const dateStr = details.date.split('-').reverse().join('.');
+    const sign = details.type === 'in' ? '+' : '−';
+    const notePart = details.note.trim() ? ` — ${details.note.trim()}` : '';
+    let label = '';
+    if (kind === 'in') {
+      label = lang === 'de' ? 'Einnahme' : 'Giriş';
+    } else if (kind === 'out') {
+      label = lang === 'de' ? 'Ausgabe' : 'Çıkış';
+    } else if (kind === 'update') {
+      label = lang === 'de' ? 'Geändert' : 'Güncellendi';
+    } else {
+      label = lang === 'de' ? 'Gelöscht' : 'Silindi';
+    }
+    const text = `💶 Kasse · ${label}: ${sign}${amountStr} € (${dateStr})${notePart}`;
+    try {
+      await handleSendInfoMessage(text);
+    } catch {
+      // non-fatal auto-chat error
+    }
+    setKasseToast(text);
+    await sendBrowserNotification(
+      lang === 'de' ? 'Kasse aktualisiert' : 'Kasa Güncellendi',
+      text,
+      `kasse_local_${Date.now()}`
+    );
+  };
+
   const handleAddKasseEntry = async (entry: {
     type: KasseEntryType;
     amount: number;
@@ -1148,19 +1280,27 @@ export default function App() {
     if (!user || !isAdmin) return;
     const id = `k_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const year = parseInt(entry.date.slice(0, 4), 10) || selectedYear;
+    const cleanAmount = Math.round(entry.amount * 100) / 100;
+    const cleanNote = entry.note.trim().slice(0, 300);
     try {
       await setDoc(doc(db, 'kasseEntries', id), {
         id,
         type: entry.type,
-        amount: Math.round(entry.amount * 100) / 100,
+        amount: cleanAmount,
         date: entry.date,
-        note: entry.note.trim().slice(0, 300),
+        note: cleanNote,
         year,
         ...(entry.receiptId ? { receiptId: entry.receiptId } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         createdBy: user.uid,
         updatedBy: user.uid,
+      });
+      await notifyKasseEvent(entry.type, {
+        type: entry.type,
+        amount: cleanAmount,
+        date: entry.date,
+        note: cleanNote,
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `kasseEntries/${id}`);
@@ -1179,12 +1319,14 @@ export default function App() {
   ) => {
     if (!user || !isAdmin) return;
     const year = parseInt(updates.date.slice(0, 4), 10) || entry.year;
+    const cleanAmount = Math.round(updates.amount * 100) / 100;
+    const cleanNote = updates.note.trim().slice(0, 300);
     try {
       const payload: Record<string, unknown> = {
         type: updates.type,
-        amount: Math.round(updates.amount * 100) / 100,
+        amount: cleanAmount,
         date: updates.date,
-        note: updates.note.trim().slice(0, 300),
+        note: cleanNote,
         year,
         updatedAt: serverTimestamp(),
         updatedBy: user.uid,
@@ -1193,6 +1335,12 @@ export default function App() {
         payload.receiptId = updates.receiptId;
       }
       await updateDoc(doc(db, 'kasseEntries', entry.id), payload);
+      await notifyKasseEvent('update', {
+        type: updates.type,
+        amount: cleanAmount,
+        date: updates.date,
+        note: cleanNote,
+      });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `kasseEntries/${entry.id}`);
     }
@@ -1203,6 +1351,14 @@ export default function App() {
     const existing = kasseEntries.find((e) => e.id === entryId);
     try {
       await deleteDoc(doc(db, 'kasseEntries', entryId));
+      if (existing) {
+        await notifyKasseEvent('delete', {
+          type: existing.type,
+          amount: existing.amount,
+          date: existing.date,
+          note: existing.note,
+        });
+      }
       if (existing?.receiptId) {
         try {
           await deleteReceiptPhoto(existing.receiptId);
@@ -1264,6 +1420,34 @@ export default function App() {
 
   const handleSaveYearData = async (next: NebenkostenYearData) => {
     if (!user || !isAdmin) return;
+    if (editingBlanko) {
+      const normalizedBlanko: NebenkostenYearData = { ...next, year: 2000 };
+      setBlankoData(normalizedBlanko);
+      try {
+        await setDoc(doc(db, 'nebenkostenYears', 'blanko'), {
+          year: 2000,
+          monthlyItems: normalizedBlanko.monthlyItems,
+          quarterlyItems: normalizedBlanko.quarterlyItems,
+          settlementMode: normalizedBlanko.settlementMode,
+          settlementPersonOverrides: normalizedBlanko.settlementPersonOverrides,
+          settlementItems: normalizedBlanko.settlementItems,
+          ...(normalizedBlanko.quarterlySettlementModes
+            ? { quarterlySettlementModes: normalizedBlanko.quarterlySettlementModes }
+            : {}),
+          cellStyles: normalizedBlanko.cellStyles,
+          updatedAt: serverTimestamp(),
+          updatedBy: user.uid,
+        });
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.WRITE,
+          'nebenkostenYears/blanko'
+        );
+      }
+      return;
+    }
+
     pushUndoSnapshot();
     setYearData(next);
     const yearKey = String(next.year);
@@ -1444,32 +1628,41 @@ export default function App() {
     const existing = await getDoc(nkRef);
     if (!existing.exists()) {
       const def = createDefaultNebenkostenYear(newYear);
-      // Carry forward line items & colors from current year while saving current apartment person snapshot
       const personSnap: Record<string, number> = {};
       building.apartments.forEach((a) => {
         personSnap[a.id] = a.persons;
       });
-      let baseColors: Record<string, CellStyleOverride> = JSON.parse(
-        JSON.stringify(yearData.cellStyles || {})
-      );
+      // Seed new years from the reusable Blanko template first (fallback to 2026 -> current year)
+      let templateSource: NebenkostenYearData | null = null;
       try {
-        const snap2026 = await getDoc(doc(db, 'nebenkostenYears', '2026'));
-        if (snap2026.exists()) {
-          const s2026 = (snap2026.data() as NebenkostenYearData).cellStyles;
-          if (s2026 && Object.keys(s2026).length > 0) {
-            baseColors = JSON.parse(JSON.stringify(s2026));
+        const blankoSnap = await getDoc(doc(db, 'nebenkostenYears', 'blanko'));
+        if (blankoSnap.exists()) {
+          templateSource = blankoSnap.data() as NebenkostenYearData;
+        } else {
+          const snap2026 = await getDoc(doc(db, 'nebenkostenYears', '2026'));
+          if (snap2026.exists()) {
+            templateSource = snap2026.data() as NebenkostenYearData;
           }
         }
       } catch {
-        // fallback to current year colors
+        // fallback to current yearData
       }
+      const source = templateSource || yearData;
       const seededNk: NebenkostenYearData = {
         ...def,
         year: newYear,
-        monthlyItems: JSON.parse(JSON.stringify(yearData.monthlyItems)),
-        quarterlyItems: JSON.parse(JSON.stringify(yearData.quarterlyItems)),
+        monthlyItems: JSON.parse(JSON.stringify(source.monthlyItems)),
+        quarterlyItems: JSON.parse(JSON.stringify(source.quarterlyItems)),
+        settlementMode: source.settlementMode || def.settlementMode,
+        ...(source.quarterlySettlementModes
+          ? {
+              quarterlySettlementModes: JSON.parse(
+                JSON.stringify(source.quarterlySettlementModes)
+              ),
+            }
+          : {}),
         settlementPersonOverrides: personSnap,
-        cellStyles: baseColors,
+        cellStyles: JSON.parse(JSON.stringify(source.cellStyles || {})),
       };
       seededYearsRef.current.add(`nk_${yearKey}`);
       await setDoc(nkRef, {
@@ -1504,26 +1697,111 @@ export default function App() {
       await batch.commit();
     }
 
+    setEditingBlanko(false);
     setSelectedYear(newYear);
+  };
+
+  const handleOpenBlanko = async () => {
+    if (!user || !isAdmin) return;
+    const blankoRef = doc(db, 'nebenkostenYears', 'blanko');
+    try {
+      const snap = await getDoc(blankoRef);
+      if (snap.exists()) {
+        setBlankoData(snap.data() as NebenkostenYearData);
+      } else {
+        // Initialize Blanko from 2026 (exact structure + color combination)
+        let source: NebenkostenYearData = yearData;
+        const snap2026 = await getDoc(doc(db, 'nebenkostenYears', '2026'));
+        if (snap2026.exists()) {
+          source = snap2026.data() as NebenkostenYearData;
+        }
+        const initial: NebenkostenYearData = {
+          year: 2000,
+          monthlyItems: JSON.parse(JSON.stringify(source.monthlyItems)),
+          quarterlyItems: JSON.parse(JSON.stringify(source.quarterlyItems)),
+          settlementMode: source.settlementMode || 'guthaben',
+          settlementPersonOverrides: JSON.parse(
+            JSON.stringify(source.settlementPersonOverrides || {})
+          ),
+          settlementItems: JSON.parse(JSON.stringify(source.settlementItems || [])),
+          ...(source.quarterlySettlementModes
+            ? {
+                quarterlySettlementModes: JSON.parse(
+                  JSON.stringify(source.quarterlySettlementModes)
+                ),
+              }
+            : {}),
+          cellStyles: JSON.parse(JSON.stringify(source.cellStyles || {})),
+        };
+        setBlankoData(initial);
+        await setDoc(blankoRef, {
+          ...initial,
+          updatedAt: serverTimestamp(),
+          updatedBy: user.uid,
+        });
+      }
+    } catch {
+      // still allow opening local draft
+    }
+    setEditingBlanko(true);
+  };
+
+  const handleSaveAsBlanko = async () => {
+    if (!user || !isAdmin) return;
+    const snapshot: NebenkostenYearData = {
+      year: 2000,
+      monthlyItems: JSON.parse(JSON.stringify(yearData.monthlyItems)),
+      quarterlyItems: JSON.parse(JSON.stringify(yearData.quarterlyItems)),
+      settlementMode: yearData.settlementMode || 'guthaben',
+      settlementPersonOverrides: JSON.parse(
+        JSON.stringify(yearData.settlementPersonOverrides || {})
+      ),
+      settlementItems: JSON.parse(JSON.stringify(yearData.settlementItems || [])),
+      ...(yearData.quarterlySettlementModes
+        ? {
+            quarterlySettlementModes: JSON.parse(
+              JSON.stringify(yearData.quarterlySettlementModes)
+            ),
+          }
+        : {}),
+      cellStyles: JSON.parse(JSON.stringify(yearData.cellStyles || {})),
+    };
+    setBlankoData(snapshot);
+    await setDoc(doc(db, 'nebenkostenYears', 'blanko'), {
+      ...snapshot,
+      updatedAt: serverTimestamp(),
+      updatedBy: user.uid,
+    });
   };
 
   const handleSync2026ColorsToAllYears = async () => {
     if (!user || !isAdmin) return;
     let sourceStyles: Record<string, CellStyleOverride> =
-      selectedYear === 2026 ? yearData.cellStyles || {} : {};
+      editingBlanko
+        ? blankoData.cellStyles || {}
+        : selectedYear === 2026
+          ? yearData.cellStyles || {}
+          : {};
     try {
-      const snap2026 = await getDoc(doc(db, 'nebenkostenYears', '2026'));
-      if (snap2026.exists()) {
-        const s2026 = (snap2026.data() as NebenkostenYearData).cellStyles;
-        if (s2026 && Object.keys(s2026).length > 0) {
-          sourceStyles = s2026;
+      const blankoSnap = await getDoc(doc(db, 'nebenkostenYears', 'blanko'));
+      if (blankoSnap.exists()) {
+        const sBlanko = (blankoSnap.data() as NebenkostenYearData).cellStyles;
+        if (sBlanko && Object.keys(sBlanko).length > 0) {
+          sourceStyles = sBlanko;
+        }
+      } else {
+        const snap2026 = await getDoc(doc(db, 'nebenkostenYears', '2026'));
+        if (snap2026.exists()) {
+          const s2026 = (snap2026.data() as NebenkostenYearData).cellStyles;
+          if (s2026 && Object.keys(s2026).length > 0) {
+            sourceStyles = s2026;
+          }
         }
       }
     } catch {
-      // use current 2026 state fallback
+      // use in-memory fallback
     }
-    const targets = availableYears.filter((y) => y !== 2026);
-    for (const yr of targets) {
+    for (const yr of availableYears) {
       const ref = doc(db, 'nebenkostenYears', String(yr));
       const snap = await getDoc(ref);
       if (snap.exists()) {
@@ -1542,9 +1820,7 @@ export default function App() {
         });
       }
     }
-    if (selectedYear !== 2026) {
-      setYearData((prev) => ({ ...prev, cellStyles: sourceStyles }));
-    }
+    setYearData((prev) => ({ ...prev, cellStyles: sourceStyles }));
   };
 
   // Member request submission
@@ -2543,7 +2819,7 @@ export default function App() {
             <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-semibold">
-                  {lang === 'de' ? 'Globale Farben:' : 'Genel Renkler:'}
+                  {lang === 'de' ? 'Farben wählen (Tab/Jahr anklicken):' : 'Renk Seç (Sekme/Yıl tıklayın):'}
                 </span>
                 <button
                   type="button"
@@ -2553,7 +2829,7 @@ export default function App() {
                       label: lang === 'de' ? 'Kopfzeile' : 'Üst Başlık Çubuğu',
                     })
                   }
-                  className="px-2.5 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100 font-medium"
+                  className="px-2 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100 font-medium"
                 >
                   {lang === 'de' ? 'Kopfzeile' : 'Üst Çubuk'}
                 </button>
@@ -2565,9 +2841,9 @@ export default function App() {
                       label: lang === 'de' ? 'Menüleiste' : 'Menü Çubuğu',
                     })
                   }
-                  className="px-2.5 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100 font-medium"
+                  className="px-2 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100 font-medium"
                 >
-                  {lang === 'de' ? 'Menüleiste' : 'Menü Çubuğu'}
+                  {lang === 'de' ? 'Register-Leiste' : 'Sekme Çubuğu'}
                 </button>
                 <button
                   type="button"
@@ -2577,10 +2853,25 @@ export default function App() {
                       label: lang === 'de' ? 'Seitenhintergrund' : 'Sayfa Arka Planı',
                     })
                   }
-                  className="px-2.5 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100 font-medium"
+                  className="px-2 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100 font-medium"
                 >
                   {lang === 'de' ? 'Hintergrund' : 'Arka Plan'}
                 </button>
+                {availableYears.map((yr) => (
+                  <button
+                    key={`pal-yr-${yr}`}
+                    type="button"
+                    onClick={() =>
+                      setGlobalColorTarget({
+                        key: `app:year:${yr}`,
+                        label: `${t.yearLabel} ${yr}`,
+                      })
+                    }
+                    className="px-2 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100 font-semibold"
+                  >
+                    {yr}
+                  </button>
+                ))}
               </div>
               <button
                 type="button"
@@ -2593,85 +2884,94 @@ export default function App() {
           </div>
         )}
 
-        {/* Always-Visible Slim 5-Tab Bar — Nebenkosten | Müll | Kasse | Info | Login */}
+        {/* Excel-Style Registerkarte 5-Tab Bar — Active tab rises & scales slightly */}
         <nav
           aria-label="Ana Menü"
-          className="w-full border-t border-slate-200 bg-slate-100"
+          className="w-full border-t border-slate-200 bg-slate-200/80 pt-1.5"
           style={getAppStyle('app:nav')}
         >
-          <div className="max-w-7xl mx-auto px-1.5 sm:px-6 py-1.5 grid grid-cols-[1.32fr_0.82fr_0.92fr_0.78fr_0.88fr] sm:flex sm:items-center gap-1 sm:gap-1.5">
-            <button
-              type="button"
-              onClick={() => setActiveTab('nebenkosten')}
-              className={`flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1 sm:px-3 py-1.5 rounded-lg border text-[10px] sm:text-xs font-semibold leading-tight transition-colors min-w-0 ${
-                activeTab === 'nebenkosten'
-                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                  : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <Receipt className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t.navNebenkosten}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('waste')}
-              className={`flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1 sm:px-3 py-1.5 rounded-lg border text-[10px] sm:text-xs font-semibold leading-tight transition-colors min-w-0 ${
-                activeTab === 'waste'
-                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                  : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <Calendar className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t.navWaste}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('kasse')}
-              className={`flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1 sm:px-3 py-1.5 rounded-lg border text-[10px] sm:text-xs font-semibold leading-tight transition-colors min-w-0 ${
-                activeTab === 'kasse'
-                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                  : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <Wallet className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t.navKasse}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('info')}
-              className={`flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1 sm:px-3 py-1.5 rounded-lg border text-[10px] sm:text-xs font-semibold leading-tight transition-colors min-w-0 ${
-                activeTab === 'info'
-                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                  : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t.navInfo}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('members')}
-              className={`relative flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1 sm:px-3 py-1.5 rounded-lg border text-[10px] sm:text-xs font-semibold leading-tight transition-colors min-w-0 ${
-                activeTab === 'members'
-                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                  : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t.navMembers}</span>
-              {isAdmin && pendingRequests.length > 0 && (
-                <span className="absolute -top-1 -right-1 sm:static inline-flex items-center justify-center min-w-[15px] h-[15px] px-1 rounded-full bg-amber-600 text-white text-[9px] font-bold leading-none">
-                  {pendingRequests.length}
-                </span>
-              )}
-            </button>
+          <div className="max-w-7xl mx-auto px-1.5 sm:px-6 grid grid-cols-[1.32fr_0.82fr_0.92fr_0.78fr_0.88fr] sm:flex sm:items-end gap-1 sm:gap-1.5">
+            {(
+              [
+                { id: 'nebenkosten', label: t.navNebenkosten, Icon: Receipt },
+                { id: 'waste', label: t.navWaste, Icon: Calendar },
+                { id: 'kasse', label: t.navKasse, Icon: Wallet },
+                { id: 'info', label: t.navInfo, Icon: MessageSquare },
+                { id: 'members', label: t.navMembers, Icon: Users },
+              ] as const
+            ).map(({ id, label, Icon }) => {
+              const active = activeTab === id;
+              const tabStyle = getAppStyle(`app:tab:${id}`);
+              const hasCustomBg = Boolean(appCellStyles[`app:tab:${id}`]?.bg);
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    if (globalPaletteOpen && isAdmin) {
+                      setGlobalColorTarget({
+                        key: `app:tab:${id}`,
+                        label: `${lang === 'de' ? 'Registerkarte' : 'Sekme'}: ${label}`,
+                      });
+                      return;
+                    }
+                    setActiveTab(id);
+                  }}
+                  style={tabStyle}
+                  className={`relative flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1 sm:px-3.5 rounded-t-xl rounded-b-none border border-b-0 leading-tight transition-all duration-150 origin-bottom min-w-0 ${
+                    active
+                      ? `py-2 sm:py-2.5 text-[11px] sm:text-[13px] font-bold shadow-md z-10 scale-[1.06] sm:scale-[1.07] -translate-y-[1px] ${
+                          hasCustomBg
+                            ? 'border-slate-500/60 ring-1 ring-slate-900/15'
+                            : 'bg-white text-slate-950 border-slate-300'
+                        }`
+                      : `py-1.5 text-[10px] sm:text-xs font-semibold opacity-90 hover:opacity-100 ${
+                          hasCustomBg
+                            ? 'border-slate-400/50'
+                            : 'bg-slate-100 text-slate-700 border-slate-300/80 hover:bg-slate-50'
+                        }`
+                  } ${globalPaletteOpen && isAdmin ? 'ring-1 ring-dashed ring-amber-500' : ''}`}
+                >
+                  <Icon className={`${active ? 'w-4 h-4' : 'w-3.5 h-3.5'} shrink-0`} />
+                  <span className="truncate">{label}</span>
+                  {id === 'members' && isAdmin && pendingRequests.length > 0 && (
+                    <span className="absolute -top-1 -right-0.5 sm:static inline-flex items-center justify-center min-w-[15px] h-[15px] px-1 rounded-full bg-amber-600 text-white text-[9px] font-bold leading-none">
+                      {pendingRequests.length}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </nav>
       </header>
+
+      {/* Live Kasse Change Toast Banner */}
+      {kasseToast && (
+        <div className="bg-indigo-50 border-b border-indigo-200 px-3 sm:px-6 py-2 no-print">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 text-xs text-indigo-950">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('info');
+                setKasseToast(null);
+              }}
+              className="flex items-center gap-2 text-left font-medium truncate"
+            >
+              <Bell className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+              <span className="truncate">{kasseToast}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setKasseToast(null)}
+              className="p-1 text-indigo-700 hover:bg-indigo-100 rounded shrink-0"
+              aria-label="Schließen"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Targeted Waste Pickup Day Alert Banner (Responsible Family + Admin) */}
       {wasteAlert && !wasteAlertDismissed && (
@@ -2830,8 +3130,8 @@ export default function App() {
             availableYears={availableYears}
             onAddYear={handleAddYear}
             building={building}
-            yearData={yearData}
-            previousYearData={previousYearData}
+            yearData={editingBlanko ? blankoData : yearData}
+            previousYearData={editingBlanko ? null : previousYearData}
             selectedYear={selectedYear}
             onChangeYear={setSelectedYear}
             onSaveBuilding={handleSaveBuilding}
@@ -2842,6 +3142,7 @@ export default function App() {
                 providers: true,
                 quarterly: true,
                 settlement: true,
+                steuererklaerung: false,
                 wasteMonthly: false,
                 wasteYearly: false,
                 kasse: false,
@@ -2853,12 +3154,36 @@ export default function App() {
                 providers: true,
                 quarterly: true,
                 settlement: true,
+                steuererklaerung: false,
+                wasteMonthly: false,
+                wasteYearly: false,
+                kasse: false,
+              })
+            }
+            onOpenSteuerPrintModal={() =>
+              openExportModal('print', {
+                monthly: false,
+                providers: false,
+                quarterly: false,
+                settlement: false,
+                steuererklaerung: true,
                 wasteMonthly: false,
                 wasteYearly: false,
                 kasse: false,
               })
             }
             onSync2026Colors={isAdmin ? handleSync2026ColorsToAllYears : undefined}
+            isBlanko={editingBlanko}
+            onOpenBlanko={isAdmin ? handleOpenBlanko : undefined}
+            onExitBlanko={() => setEditingBlanko(false)}
+            onSaveAsBlanko={isAdmin ? handleSaveAsBlanko : undefined}
+            appCellStyles={building.cellStyles || {}}
+            globalPaletteOpen={globalPaletteOpen}
+            onPickAppColor={
+              isAdmin
+                ? (key, label) => setGlobalColorTarget({ key, label })
+                : undefined
+            }
           />
         ) : activeTab === 'waste' ? (
           <WasteCalendarPage
@@ -2881,6 +3206,13 @@ export default function App() {
             notificationNotice={notificationNotice}
             onToggleNotifications={handleToggleNotifications}
             onSendFamilyReminder={isAdmin ? handleSendInfoMessage : undefined}
+            appCellStyles={building.cellStyles || {}}
+            globalPaletteOpen={globalPaletteOpen}
+            onPickAppColor={
+              isAdmin
+                ? (key, label) => setGlobalColorTarget({ key, label })
+                : undefined
+            }
             onOpenPrintModal={() =>
               openExportModal('print', {
                 monthly: false,

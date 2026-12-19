@@ -83,6 +83,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
       if (selection.monthly) parts.push('Monatlich');
       if (selection.quarterly) parts.push('3Monate');
       if (selection.settlement) parts.push('Guthaben_Nachzahlung');
+      if (selection.steuererklaerung) parts.push('Steuererklaerung');
       if (selection.wasteMonthly) parts.push(`Kalender_${selectedMonth}`);
       if (selection.wasteYearly) parts.push('Jahreskalender');
       if (selection.kasse) parts.push('Kasse');
@@ -668,7 +669,8 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
     selection.monthly ||
     selection.providers ||
     selection.quarterly ||
-    selection.settlement;
+    selection.settlement ||
+    Boolean(selection.steuererklaerung);
   const hasWaste = selection.wasteMonthly || selection.wasteYearly;
 
   return (
@@ -944,6 +946,346 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
             settlementPersonsMap,
             totalSettlementPersons
           )}
+
+        {selection.steuererklaerung && (() => {
+          const getQMode = (qKey: string): SettlementMode =>
+            yearData.quarterlySettlementModes?.[qKey] ?? yearData.settlementMode;
+          const qSignedTotal = (['q1', 'q2', 'q3', 'q4'] as const).reduce(
+            (sum, qk) =>
+              sum +
+              (getQMode(qk) === 'nachzahlung'
+                ? -quarterlyCalc.totalAmount
+                : quarterlyCalc.totalAmount),
+            0
+          );
+          const qAptSigned = (aptId: string) =>
+            (['q1', 'q2', 'q3', 'q4'] as const).reduce(
+              (sum, qk) =>
+                sum +
+                (getQMode(qk) === 'nachzahlung'
+                  ? -(quarterlyCalc.apartmentTotals[aptId] ?? 0)
+                  : quarterlyCalc.apartmentTotals[aptId] ?? 0),
+              0
+            );
+          const monthlyAnnual = monthlyCalc.totalAmount * 12;
+          const quarterlyAnnual = quarterlyCalc.totalAmount * 4;
+          const settlementNet = settlementCalc.totalAmount;
+          const grandOperatingCosts =
+            monthlyAnnual + quarterlyAnnual - settlementNet;
+
+          const hasOtherAbove =
+            selection.monthly ||
+            selection.providers ||
+            selection.quarterly ||
+            selection.settlement;
+
+          return (
+            <div
+              className={`${hasOtherAbove ? 'print-break-before' : ''} space-y-4 border border-slate-300 rounded-lg p-5 print-avoid-break`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b-2 border-slate-800 pb-3">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-indigo-800">
+                    {de
+                      ? 'Steuerbescheinigung / Belegübersicht · § 35a EStG & Anlage V'
+                      : 'Vergi Beyanı Özeti · § 35a EStG & Anlage V'}
+                  </div>
+                  <h2 className="text-base font-bold text-slate-900 mt-0.5">
+                    {t.steuerPrintTitle}
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    {building.address} · {building.city} · {t.yearLabel} {selectedYear}
+                  </p>
+                </div>
+                <div className="text-right text-[11px] text-slate-600">
+                  <div>
+                    {de ? 'Erstellungsdatum' : 'Tarih'}:{' '}
+                    {new Date().toLocaleDateString(de ? 'de-DE' : 'tr-TR')}
+                  </div>
+                  <div>
+                    {de ? 'Gesamtfläche' : 'Toplam m²'}: {formatNumber(totalSqm)} m² ·{' '}
+                    {totalPersons} {t.persons}
+                  </div>
+                </div>
+              </div>
+
+              {/* 1. Gesamtkosten Übersicht */}
+              <div>
+                <h3 className="text-xs font-bold text-slate-900 mb-1.5">
+                  {de
+                    ? '1. Zusammenfassung Nebenkosten & Guthaben / Nachzahlung'
+                    : '1. Yan Giderler & Alacak / Ek Ödeme Özeti'}
+                </h3>
+                <table className="w-full text-xs border-collapse border border-slate-300">
+                  <thead>
+                    <tr className="bg-slate-100 border-b border-slate-300">
+                      <th className="text-left px-3 py-1.5 border-r border-slate-300">
+                        {de ? 'Kategorie' : 'Kategori'}
+                      </th>
+                      <th className="text-right px-3 py-1.5 border-r border-slate-300 w-32">
+                        {de ? 'Turnus' : 'Dönem'}
+                      </th>
+                      <th className="text-right px-3 py-1.5 w-36">
+                        {de ? 'Jahresbetrag (EUR)' : 'Yıllık Tutar (EUR)'}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr className="border-b border-slate-200">
+                      <td className="px-3 py-1.5 border-r border-slate-200">
+                        {t.monthlyTitle} ({formatEur(monthlyCalc.totalAmount)} × 12)
+                      </td>
+                      <td className="px-3 py-1.5 text-right text-slate-500 border-r border-slate-200">
+                        {de ? 'Monatlich' : 'Aylık'}
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono-num">
+                        {formatEur(monthlyAnnual)}
+                      </td>
+                    </tr>
+                    <tr className="border-b border-slate-200">
+                      <td className="px-3 py-1.5 border-r border-slate-200">
+                        {t.quarterlyTitle} ({formatEur(quarterlyCalc.totalAmount)} × 4)
+                      </td>
+                      <td className="px-3 py-1.5 text-right text-slate-500 border-r border-slate-200">
+                        {de ? 'Quartal' : '3 Aylık'}
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono-num">
+                        {formatEur(quarterlyAnnual)}
+                      </td>
+                    </tr>
+                    <tr className="border-b border-slate-200">
+                      <td className="px-3 py-1.5 border-r border-slate-200">
+                        {t.settlementTitleGuthaben} (+) / {t.settlementTitleNachzahlung} (−)
+                      </td>
+                      <td className="px-3 py-1.5 text-right text-slate-500 border-r border-slate-200">
+                        {de ? 'Jahresabrechnung' : 'Yıllık'}
+                      </td>
+                      <td
+                        className={`px-3 py-1.5 text-right font-mono-num font-semibold ${
+                          settlementNet > 0.004
+                            ? 'text-emerald-700'
+                            : settlementNet < -0.004
+                              ? 'text-rose-700'
+                              : ''
+                        }`}
+                      >
+                        {formatSignedEur(settlementNet)}
+                      </td>
+                    </tr>
+                    <tr className="border-b border-slate-200">
+                      <td className="px-3 py-1.5 border-r border-slate-200">
+                        {t.quartalZahlTitle} (Q1–Q4)
+                      </td>
+                      <td className="px-3 py-1.5 text-right text-slate-500 border-r border-slate-200">
+                        {de ? 'Quartal Netto' : 'Çeyrek Net'}
+                      </td>
+                      <td
+                        className={`px-3 py-1.5 text-right font-mono-num font-semibold ${
+                          qSignedTotal > 0.004
+                            ? 'text-emerald-700'
+                            : qSignedTotal < -0.004
+                              ? 'text-rose-700'
+                              : ''
+                        }`}
+                      >
+                        {formatSignedEur(qSignedTotal)}
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-100 font-bold border-t-2 border-slate-400">
+                      <td colSpan={2} className="px-3 py-2 border-r border-slate-300">
+                        {de
+                          ? 'Effektive Jahres-Gesamtkosten (nach Guthaben / Nachzahlung)'
+                          : 'Efektif Yıllık Toplam Gider (Guthaben / Nachzahlung sonrası)'}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono-num">
+                        {formatEur(grandOperatingCosts)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              {/* 2. Einzelpositionen */}
+              <div>
+                <h3 className="text-xs font-bold text-slate-900 mb-1.5">
+                  {de
+                    ? '2. Einzelaufstellung der Nebenkosten & Abrechnungsposten'
+                    : '2. Yan Gider & Mahsuplaşma Kalem Dökümü'}
+                </h3>
+                <table className="w-full text-[11px] border-collapse border border-slate-300">
+                  <thead>
+                    <tr className="bg-slate-100 border-b border-slate-300">
+                      <th className="text-left px-2.5 py-1 border-r border-slate-200">
+                        {de ? 'Position' : 'Kalem'}
+                      </th>
+                      <th className="text-left px-2.5 py-1 border-r border-slate-200">
+                        {de ? 'Art' : 'Tür'}
+                      </th>
+                      <th className="text-right px-2.5 py-1 border-r border-slate-200">
+                        {de ? 'Einzelbetrag' : 'Birim Tutar'}
+                      </th>
+                      <th className="text-right px-2.5 py-1">
+                        {de ? 'Jahreswert' : 'Yıllık Tutar'}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {yearData.monthlyItems.map((it) => (
+                      <tr key={`st-m-${it.id}`} className="border-b border-slate-200">
+                        <td className="px-2.5 py-1 border-r border-slate-200">
+                          {localizeCostLabel(it.label, lang)}
+                        </td>
+                        <td className="px-2.5 py-1 border-r border-slate-200 text-slate-600">
+                          {de ? 'Monatlich (×12)' : 'Aylık (×12)'}
+                        </td>
+                        <td className="px-2.5 py-1 text-right font-mono-num border-r border-slate-200">
+                          {formatEur(it.amount)}
+                        </td>
+                        <td className="px-2.5 py-1 text-right font-mono-num">
+                          {formatEur(it.amount * 12)}
+                        </td>
+                      </tr>
+                    ))}
+                    {yearData.quarterlyItems.map((it) => (
+                      <tr key={`st-q-${it.id}`} className="border-b border-slate-200">
+                        <td className="px-2.5 py-1 border-r border-slate-200">
+                          {localizeCostLabel(it.label, lang)}
+                        </td>
+                        <td className="px-2.5 py-1 border-r border-slate-200 text-slate-600">
+                          {de ? 'Quartal (×4)' : '3 Aylık (×4)'}
+                        </td>
+                        <td className="px-2.5 py-1 text-right font-mono-num border-r border-slate-200">
+                          {formatEur(it.amount)}
+                        </td>
+                        <td className="px-2.5 py-1 text-right font-mono-num">
+                          {formatEur(it.amount * 4)}
+                        </td>
+                      </tr>
+                    ))}
+                    {yearData.settlementItems.map((it) => {
+                      const mode = it.settlementType || yearData.settlementMode;
+                      const signed = mode === 'nachzahlung' ? -it.amount : it.amount;
+                      return (
+                        <tr key={`st-s-${it.id}`} className="border-b border-slate-200">
+                          <td className="px-2.5 py-1 border-r border-slate-200">
+                            {localizeCostLabel(it.label, lang)}
+                          </td>
+                          <td className="px-2.5 py-1 border-r border-slate-200 text-slate-600">
+                            {mode === 'guthaben'
+                              ? t.settlementTitleGuthaben
+                              : t.settlementTitleNachzahlung}
+                          </td>
+                          <td className="px-2.5 py-1 text-right font-mono-num border-r border-slate-200">
+                            {formatSignedEur(signed)}
+                          </td>
+                          <td
+                            className={`px-2.5 py-1 text-right font-mono-num font-semibold ${
+                              signed >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {formatSignedEur(signed)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* 3. Verteilung je Wohnung */}
+              <div>
+                <h3 className="text-xs font-bold text-slate-900 mb-1.5">
+                  {de
+                    ? '3. Kostenverteilung je Wohnung (für Steuererklärung)'
+                    : '3. Daire Bazında Yıllık Dağılım'}
+                </h3>
+                <table className="w-full text-[11px] border-collapse border border-slate-300">
+                  <thead>
+                    <tr className="bg-slate-100 border-b border-slate-300">
+                      <th className="text-left px-2.5 py-1.5 border-r border-slate-200">
+                        {t.apartment}
+                      </th>
+                      <th className="text-right px-2.5 py-1.5 border-r border-slate-200">
+                        m² / {t.persons}
+                      </th>
+                      <th className="text-right px-2.5 py-1.5 border-r border-slate-200">
+                        {de ? 'Monatl. ×12' : 'Aylık ×12'}
+                      </th>
+                      <th className="text-right px-2.5 py-1.5 border-r border-slate-200">
+                        {de ? '3 Mon. ×4' : '3 Aylık ×4'}
+                      </th>
+                      <th className="text-right px-2.5 py-1.5 border-r border-slate-200">
+                        {de ? 'Guth./Nachz.' : 'Alac./Ek'}
+                      </th>
+                      <th className="text-right px-2.5 py-1.5 border-r border-slate-200">
+                        {de ? 'Q1–Q4 Netto' : 'Q1–Q4 Net'}
+                      </th>
+                      <th className="text-right px-2.5 py-1.5">
+                        {de ? 'Effektiv/Jahr' : 'Net Yıllık'}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {apartments.map((apt) => {
+                      const mYr = (monthlyCalc.apartmentTotals[apt.id] ?? 0) * 12;
+                      const qYr = (quarterlyCalc.apartmentTotals[apt.id] ?? 0) * 4;
+                      const sNet = settlementCalc.apartmentTotals[apt.id] ?? 0;
+                      const qNet = qAptSigned(apt.id);
+                      const eff = mYr + qYr - sNet;
+                      return (
+                        <tr key={`st-a-${apt.id}`} className="border-b border-slate-200">
+                          <td className="px-2.5 py-1.5 font-semibold border-r border-slate-200">
+                            {apt.name}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono-num text-slate-600 border-r border-slate-200">
+                            {formatNumber(apt.sqm)} / {settlementPersonsMap[apt.id] ?? apt.persons}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono-num border-r border-slate-200">
+                            {formatEur(mYr)}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono-num border-r border-slate-200">
+                            {formatEur(qYr)}
+                          </td>
+                          <td
+                            className={`px-2.5 py-1.5 text-right font-mono-num border-r border-slate-200 ${
+                              sNet >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {formatSignedEur(sNet)}
+                          </td>
+                          <td
+                            className={`px-2.5 py-1.5 text-right font-mono-num border-r border-slate-200 ${
+                              qNet >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {formatSignedEur(qNet)}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono-num font-bold">
+                            {formatEur(eff)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Signature & Tax Note */}
+              <div className="pt-4 border-t border-slate-200 flex flex-wrap items-end justify-between gap-6 text-[11px] text-slate-600">
+                <p className="max-w-md leading-relaxed">
+                  {de
+                    ? 'Hinweis: Diese Übersicht dient als Zusammenstellung für die Steuererklärung (Anlage V / § 35a EStG). Bitte bewahren Sie die Originalrechnungen und Zahlungsnachweise auf.'
+                    : 'Not: Bu özet vergi beyanı (Steuererklärung · Anlage V / § 35a EStG) hazırlığı içindir. Orijinal faturaları ve ödeme dekontlarını saklayınız.'}
+                </p>
+                <div className="w-56 text-center pt-6 border-t border-slate-400">
+                  {de
+                    ? 'Ort, Datum · Unterschrift Verwalter'
+                    : 'Yer, Tarih · Yönetici İmza'}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {selection.wasteMonthly && (
           <div className={hasNebenkosten ? 'print-break-before' : ''}>

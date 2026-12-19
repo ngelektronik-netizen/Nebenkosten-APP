@@ -132,6 +132,7 @@ export interface PrintSelection {
   providers: boolean;
   quarterly: boolean;
   settlement: boolean;
+  steuererklaerung?: boolean;
   wasteMonthly: boolean;
   wasteYearly: boolean;
   kasse?: boolean;

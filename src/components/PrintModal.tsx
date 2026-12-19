@@ -89,6 +89,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                   providers: true,
                   quarterly: true,
                   settlement: true,
+                  steuererklaerung: false,
                   wasteMonthly: false,
                   wasteYearly: false,
                   kasse: false,
@@ -97,6 +98,24 @@ export const PrintModal: React.FC<PrintModalProps> = ({
               className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg"
             >
               {de ? 'Alle Nebenkosten' : 'Tüm Yan Giderler'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChange({
+                  monthly: false,
+                  providers: false,
+                  quarterly: false,
+                  settlement: false,
+                  steuererklaerung: true,
+                  wasteMonthly: false,
+                  wasteYearly: false,
+                  kasse: false,
+                })
+              }
+              className="px-2.5 py-1.5 text-xs font-semibold bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-900 rounded-lg"
+            >
+              {t.steuerBtn}
             </button>
             <button
               type="button"
@@ -229,6 +248,17 @@ export const PrintModal: React.FC<PrintModalProps> = ({
               />
               <span>
                 {t.settlementTitleGuthaben} / {t.settlementTitleNachzahlung}
+              </span>
+            </label>
+            <label className="flex items-center gap-3 p-2.5 border border-indigo-200 bg-indigo-50/40 rounded-lg cursor-pointer hover:bg-indigo-50">
+              <input
+                type="checkbox"
+                checked={Boolean(selection.steuererklaerung)}
+                onChange={() => toggle('steuererklaerung')}
+                className="rounded border-indigo-300 w-4 h-4 shrink-0"
+              />
+              <span className="font-medium text-indigo-950">
+                {t.steuerPrintTitle}
               </span>
             </label>
 

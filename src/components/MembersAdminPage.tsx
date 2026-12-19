@@ -823,7 +823,190 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
               : 'Henüz onaylanmış üye yok.'}
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          {/* Mobile-friendly Member Cards with Always-Visible Eye Toggle */}
+          <div className="md:hidden divide-y divide-slate-200">
+            {members.map((m) => {
+              const pwRec = memberPasscodes[m.uid];
+              const isRevealed = Boolean(revealedUids[m.uid]);
+              const isEditingThis = editingPwUid === m.uid;
+
+              return (
+                <div
+                  key={`mob-${m.uid}`}
+                  onClick={(e) =>
+                    handleStyleTargetClick(
+                      e,
+                      'loginMembers',
+                      `login:member:${m.uid}`,
+                      m.displayName
+                    )
+                  }
+                  style={getStyle(`login:member:${m.uid}`)}
+                  className="p-4 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-900 truncate">
+                        {m.displayName}
+                      </div>
+                      <div className="text-xs text-slate-500 truncate">{m.email}</div>
+                    </div>
+                    <span
+                      className={`text-[11px] font-semibold shrink-0 ${
+                        m.status === 'approved' ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {m.status === 'approved'
+                        ? de
+                          ? 'Aktiv'
+                          : 'Onaylı'
+                        : de
+                          ? 'Gesperrt'
+                          : 'Askıda'}
+                    </span>
+                  </div>
+
+                  {/* Password row with prominent Eye button */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                    <span className="text-[11px] font-semibold text-slate-600">
+                      {de ? 'App-Passwort:' : 'Parola:'}
+                    </span>
+                    {isEditingThis ? (
+                      <div className="flex items-center gap-1.5 flex-1 justify-end">
+                        <div className="relative">
+                          <input
+                            type={showEditPwValue ? 'text' : 'password'}
+                            value={editingPwValue}
+                            onChange={(e) => setEditingPwValue(e.target.value)}
+                            placeholder={de ? 'Min. 4' : 'Min 4'}
+                            className="w-28 pl-2 pr-7 py-1.5 text-xs border border-slate-300 rounded bg-white text-slate-900 font-mono-num"
+                            autoFocus
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowEditPwValue((v) => !v)}
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-600"
+                            aria-label={showEditPwValue ? 'Gizle' : 'Göster'}
+                          >
+                            {showEditPwValue ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={savingMemberPwUid === m.uid}
+                          onClick={() => handleSaveEditedMemberPw(m.uid)}
+                          className="p-1.5 rounded bg-emerald-600 text-white"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPwUid(null);
+                            setEditingPwValue('');
+                          }}
+                          className="p-1.5 rounded text-slate-500 hover:bg-slate-200"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        {pwRec ? (
+                          <>
+                            <span className="font-mono-num text-xs font-semibold bg-white border border-slate-300 px-2.5 py-1 rounded">
+                              {isRevealed ? pwRec.passcode : '••••••'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevealedUids((prev) => ({
+                                  ...prev,
+                                  [m.uid]: !prev[m.uid],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-800 font-medium text-xs hover:bg-slate-100"
+                              aria-label={isRevealed ? 'Gizle' : 'Göster'}
+                            >
+                              {isRevealed ? (
+                                <EyeOff className="w-4 h-4 text-slate-700" />
+                              ) : (
+                                <Eye className="w-4 h-4 text-blue-700" />
+                              )}
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[11px] text-slate-400 italic">
+                            {de ? 'Nicht gesetzt' : 'Belirlenmedi'}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPwUid(m.uid);
+                            setEditingPwValue(pwRec?.passcode || '');
+                            setShowEditPwValue(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded border border-slate-300 bg-white text-slate-700"
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          {pwRec
+                            ? de
+                              ? 'Ändern'
+                              : 'Değiştir'
+                            : de
+                              ? 'Setzen'
+                              : 'Belirle'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <select
+                      value={m.apartmentId}
+                      onChange={(e) =>
+                        onUpdateMember(m, { apartmentId: e.target.value })
+                      }
+                      className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+                    >
+                      {apartments.map((apt) => (
+                        <option key={apt.id} value={apt.id}>
+                          {apt.name}
+                        </option>
+                      ))}
+                    </select>
+                    {m.status === 'approved' ? (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateMember(m, { status: 'revoked' })}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 border border-rose-200 rounded-lg"
+                      >
+                        <UserX className="w-3.5 h-3.5" />
+                        {de ? 'Sperren' : 'Kaldır'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateMember(m, { status: 'approved' })}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-700 border border-emerald-200 rounded-lg"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {de ? 'Aktivieren' : 'Onayla'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr className="bg-slate-50 text-slate-600 text-xs border-b border-slate-200">
@@ -1042,6 +1225,7 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
               </tbody>
             </table>
           </div>
+          </>
         )}
       </section>
 
