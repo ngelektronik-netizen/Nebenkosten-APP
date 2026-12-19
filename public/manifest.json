@@ -1,25 +1,25 @@
 
 {
-  "id": "/",
+  "id": "/Nebenkosten-APP/",
   "name": "Nebenkosten App",
   "short_name": "Nebenkosten",
   "description": "Nebenkostenabrechnung und Müllkalender",
   "lang": "de",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "/Nebenkosten-APP/",
+  "scope": "/Nebenkosten-APP/",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#131c2d",
   "theme_color": "#131c2d",
   "icons": [
     {
-      "src": "/icons/icon-192x192.png",
+      "src": "/Nebenkosten-APP/icons/icon-192x192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/icon-512x512.png",
+      "src": "/Nebenkosten-APP/icons/icon-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
