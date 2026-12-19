@@ -6,7 +6,8 @@ import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
   return {
-    base: '/',
+    base: '/Nebenkosten-APP/',
+
     server: {
       host: '0.0.0.0',
       port: 3000,
@@ -28,10 +29,12 @@ export default defineConfig(() => {
           }
 
           const distDir = path.resolve(__dirname, 'dist');
+
           const srcAssets = path.resolve(
             __dirname,
             'src/assets'
           );
+
           const distAssets = path.resolve(
             distDir,
             'src/assets'
