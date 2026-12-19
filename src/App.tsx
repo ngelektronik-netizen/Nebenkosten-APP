@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Calendar,
+  Check,
   Clock,
   Eye,
   EyeOff,
@@ -11,6 +12,7 @@ import {
   MessageSquare,
   Palette,
   Receipt,
+  RefreshCw,
   Send,
   ShieldCheck,
   UserCheck,
@@ -39,6 +41,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  waitForPendingWrites,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -154,6 +157,14 @@ export default function App() {
     setLang(next);
     localStorage.setItem('app_lang_v2', next);
   };
+
+  const [syncing, setSyncing] = useState(false);
+  const [syncPanelOpen, setSyncPanelOpen] = useState(false);
+  const [syncResult, setSyncResult] = useState<{
+    ok: boolean;
+    time: string;
+    error?: string;
+  } | null>(null);
 
   // Waste pickup push notifications & targeted family alert state
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
@@ -952,6 +963,141 @@ export default function App() {
     } catch {
       setNotificationNotice(t.notifyUnsupported);
     }
+  };
+
+  const handleSyncNow = async () => {
+    if (syncing || !user || !hasAppAccess) return;
+    setSyncing(true);
+    setSyncPanelOpen(true);
+    setSyncResult(null);
+    const yearKey = String(selectedYear);
+    const prevKey = String(selectedYear - 1);
+    try {
+      // Flush queued local writes to Firestore first (bounded timeout for flaky mobile networks)
+      await Promise.race([
+        waitForPendingWrites(db),
+        new Promise((resolve) => setTimeout(resolve, 2500)),
+      ]);
+
+      const [
+        bSnap,
+        yearsSnap,
+        nkSnap,
+        prevSnap,
+        calSnap,
+        kasseSnap,
+        infoSnap,
+      ] = await Promise.all([
+        getDoc(doc(db, 'buildingConfig', 'main')),
+        getDocs(query(collection(db, 'nebenkostenYears'), limit(30))),
+        getDoc(doc(db, 'nebenkostenYears', yearKey)),
+        getDoc(doc(db, 'nebenkostenYears', prevKey)),
+        getDoc(doc(db, 'wasteCalendarYears', yearKey)),
+        getDocs(query(collection(db, 'kasseEntries'), limit(500))),
+        getDocs(
+          query(
+            collection(db, 'infoMessages'),
+            orderBy('createdAt', 'desc'),
+            limit(150)
+          )
+        ),
+        loadWasteMonths(yearKey),
+      ]);
+
+      if (bSnap.exists()) {
+        setBuilding(bSnap.data() as BuildingConfig);
+      }
+
+      const yearSet = new Set<number>([2024, 2025, 2026, 2027]);
+      yearsSnap.docs.forEach((d) => {
+        const num = parseInt(d.id, 10);
+        if (Number.isFinite(num) && num >= 2020 && num <= 2100) {
+          yearSet.add(num);
+        }
+      });
+      setAvailableYears(Array.from(yearSet).sort((a, b) => a - b));
+
+      if (nkSnap.exists()) {
+        setYearData(nkSnap.data() as NebenkostenYearData);
+      }
+      setPreviousYearData(
+        prevSnap.exists() ? (prevSnap.data() as NebenkostenYearData) : null
+      );
+
+      if (calSnap.exists()) {
+        const cData = calSnap.data() as WasteCalendarYearData;
+        setCalendarData({
+          ...createDefaultWasteCalendarYear(selectedYear),
+          ...cData,
+          snowWeeklyAssignments: cData.snowWeeklyAssignments ?? {},
+          snowColor: cData.snowColor ?? '#0284c7',
+          cellStyles: cData.cellStyles ?? {},
+        });
+      }
+
+      setKasseEntries(kasseSnap.docs.map((d) => d.data() as KasseEntry));
+      setInfoMessages(infoSnap.docs.map((d) => d.data() as InfoMessage));
+
+      if (isAdmin) {
+        const [reqSnap, memSnap, pwSnap] = await Promise.all([
+          getDocs(query(collection(db, 'accessRequests'), limit(50))),
+          getDocs(query(collection(db, 'members'), limit(50))),
+          getDocs(query(collection(db, 'memberPasscodes'), limit(50))),
+        ]);
+        setAllRequests(reqSnap.docs.map((d) => d.data() as AccessRequest));
+        setAllMembers(memSnap.docs.map((d) => d.data() as MemberRecord));
+        const pwMap: Record<string, MemberPasscodeRecord> = {};
+        pwSnap.docs.forEach((d) => {
+          const data = d.data() as MemberPasscodeRecord;
+          pwMap[data.uid] = data;
+        });
+        setAllMemberPasscodes(pwMap);
+      }
+
+      // Trigger service worker update check & clear stale Cache API entries if present
+      if (typeof window !== 'undefined') {
+        try {
+          if ('serviceWorker' in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map((r) => r.update()));
+          }
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((k) => caches.delete(k)));
+          }
+        } catch {
+          // non-fatal cache cleanup fallback
+        }
+      }
+
+      const nowStr = new Date().toLocaleTimeString(
+        lang === 'de' ? 'de-DE' : 'tr-TR',
+        { hour: '2-digit', minute: '2-digit', second: '2-digit' }
+      );
+      setSyncResult({ ok: true, time: nowStr });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : String(err);
+      const nowStr = new Date().toLocaleTimeString(
+        lang === 'de' ? 'de-DE' : 'tr-TR',
+        { hour: '2-digit', minute: '2-digit', second: '2-digit' }
+      );
+      setSyncResult({ ok: false, time: nowStr, error: msg });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleForceReloadApp = async () => {
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {
+      // continue to reload
+    }
+    window.location.reload();
   };
 
   const handleSendInfoMessage = async (text: string) => {
@@ -2263,6 +2409,93 @@ export default function App() {
               >
                 DE
               </button>
+            </div>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={handleSyncNow}
+                disabled={syncing}
+                title={t.syncBtnLabel}
+                aria-label={t.syncBtnLabel}
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center border transition-colors ${
+                  syncResult?.ok && syncPanelOpen
+                    ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
+                    : syncResult && !syncResult.ok && syncPanelOpen
+                      ? 'bg-rose-50 border-rose-400 text-rose-700'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                } disabled:opacity-70`}
+              >
+                {syncResult?.ok && syncPanelOpen && !syncing ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`}
+                  />
+                )}
+              </button>
+              {syncPanelOpen && (
+                <div className="absolute right-0 mt-2 w-72 sm:w-80 bg-white border border-slate-200 rounded-xl shadow-lg p-3.5 z-50 text-xs text-slate-700 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 flex items-center gap-1.5">
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 text-slate-600 ${syncing ? 'animate-spin' : ''}`}
+                      />
+                      {t.syncTitle}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSyncPanelOpen(false)}
+                      aria-label={t.syncCloseBtn}
+                      className="p-0.5 text-slate-400 hover:text-slate-700 rounded"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {syncing ? (
+                    <p className="text-slate-600">{t.syncInProgress}</p>
+                  ) : syncResult?.ok ? (
+                    <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-medium flex items-center gap-1.5">
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {t.syncDonePrefix} {syncResult.time}
+                      </span>
+                    </div>
+                  ) : syncResult ? (
+                    <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 font-medium">
+                      {t.syncErrorPrefix} {syncResult.error}
+                    </div>
+                  ) : null}
+
+                  <div className="space-y-1.5 text-[11px] leading-relaxed text-slate-600">
+                    <p>
+                      <strong className="text-slate-800">Firebase:</strong>{' '}
+                      {t.syncFirebaseNote}
+                    </p>
+                    <p>
+                      <strong className="text-slate-800">GitHub / Android:</strong>{' '}
+                      {t.syncCodeNote}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={handleForceReloadApp}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 transition-colors"
+                    >
+                      {t.syncReloadBtn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSyncPanelOpen(false)}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-medium hover:bg-slate-50 transition-colors"
+                    >
+                      {t.syncCloseBtn}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
             {isAdmin && (
               <button
