@@ -179,6 +179,24 @@
         "updatedBy": { "type": "string", "enum": ["admin", "member"], "maxLength": 20 }
       },
       "required": ["uid", "passcode", "updatedAt", "updatedBy"]
+    },
+    "RevisionRecord": {
+      "title": "RevisionRecord",
+      "description": "Immutable admin-only revision snapshot saved on every page update for auditability and one-click rollback.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "page": { "type": "string", "enum": ["nebenkosten", "blanko", "waste", "kasse", "building"], "maxLength": 24 },
+        "targetKey": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "summary": { "type": "string", "maxLength": 300 },
+        "authorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorEmail": { "type": "string", "maxLength": 160 },
+        "savedAtIso": { "type": "string", "maxLength": 40 },
+        "snapshot": { "type": "object", "description": "Compact serializable page state used to restore this revision" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "page", "targetKey", "summary", "authorUid", "authorName", "authorEmail", "savedAtIso", "snapshot", "createdAt"]
     }
   },
   "firestore": {
@@ -229,6 +247,10 @@
     "/memberPasscodes/{uid}": {
       "schema": { "$ref": "#/entities/MemberPasscode" },
       "description": "Isolated app access passcodes for approved members, accessible only to the member and admin."
+    },
+    "/revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/RevisionRecord" },
+      "description": "Immutable admin-only revision history records with author, timestamp, summary, and restorable snapshot."
     }
   }
 }

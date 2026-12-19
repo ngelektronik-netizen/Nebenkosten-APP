@@ -6,6 +6,7 @@ import {
   Clock,
   Eye,
   EyeOff,
+  History,
   KeyRound,
   LogIn,
   LogOut,
@@ -70,6 +71,8 @@ import type {
   MemberRecord,
   NebenkostenYearData,
   PrintSelection,
+  RevisionPage,
+  RevisionRecord,
   WasteCalendarYearData,
   WasteEvent,
 } from './types/app';
@@ -81,7 +84,9 @@ import { MembersAdminPage } from './components/MembersAdminPage';
 import { ColorPopover } from './components/ColorPopover';
 import { PrintModal } from './components/PrintModal';
 import { PrintSheet } from './components/PrintSheet';
+import { RevisionModal } from './components/RevisionModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { getCanonicalAppUrl } from './lib/appUrl';
 import { type Lang, useT } from './lib/i18n';
 import { deleteReceiptPhoto } from './lib/receipts';
 
@@ -240,11 +245,22 @@ export default function App() {
     monthly: true,
     providers: true,
     quarterly: true,
+    quarterlySettlement: true,
     settlement: true,
+    steuererklaerung: false,
     wasteMonthly: false,
     wasteYearly: false,
     kasse: false,
   });
+
+  // Revision History state (Admin only)
+  const [showRevisionModal, setShowRevisionModal] = useState(false);
+  const [revisionFilter, setRevisionFilter] = useState<RevisionPage | 'all'>('all');
+  const [revisions, setRevisions] = useState<RevisionRecord[]>([]);
+  const [revisionsLoading, setRevisionsLoading] = useState(false);
+  const [restoringRevisionId, setRestoringRevisionId] = useState<string | null>(null);
+  const [savingManualRevision, setSavingManualRevision] = useState(false);
+  const lastRevisionWriteAtRef = useRef<Record<string, number>>({});
 
   const openExportModal = (
     mode: 'print' | 'screenshot',
@@ -1270,6 +1286,380 @@ export default function App() {
     );
   };
 
+  const sanitizeForSnapshot = (value: unknown): unknown =>
+    JSON.parse(
+      JSON.stringify(value, (_k, v) => (v === undefined ? undefined : v))
+    );
+
+  const compactKasseSnapshot = (entries: KasseEntry[]) => ({
+    entries: entries.slice(0, 250).map((e) => ({
+      id: e.id,
+      type: e.type,
+      amount: e.amount,
+      date: e.date,
+      note: e.note,
+      year: e.year,
+      ...(e.receiptId ? { receiptId: e.receiptId } : {}),
+    })),
+  });
+
+  const recordRevision = async (
+    page: RevisionPage,
+    targetKey: string,
+    summary: string,
+    snapshot: Record<string, unknown>,
+    force = false
+  ) => {
+    if (!user || !isAdmin) return;
+    const throttleKey = `${page}:${targetKey}`;
+    const nowMs = Date.now();
+    // Coalesce ultra-rapid edits (e.g. color slider/clicks) within 1.5s unless forced
+    if (!force && nowMs - (lastRevisionWriteAtRef.current[throttleKey] || 0) < 1500) {
+      return;
+    }
+    lastRevisionWriteAtRef.current[throttleKey] = nowMs;
+
+    const cleanTargetKey = targetKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'main';
+    const id = `rev_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
+    const authorName = (
+      user.displayName ||
+      user.email?.split('@')[0] ||
+      'Admin'
+    ).slice(0, 100);
+    const authorEmail = (user.email || PRIMARY_ADMIN_EMAIL).slice(0, 160);
+    const cleanSummary = summary.trim().slice(0, 300) || 'Gespeichert';
+    const savedAtIso = new Date().toISOString();
+
+    try {
+      const cleanSnap = sanitizeForSnapshot(snapshot) as Record<string, unknown>;
+      await setDoc(doc(db, 'revisions', id), {
+        id,
+        page,
+        targetKey: cleanTargetKey,
+        summary: cleanSummary,
+        authorUid: user.uid,
+        authorName,
+        authorEmail,
+        savedAtIso,
+        snapshot: cleanSnap,
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.warn('Revision log skipped:', err);
+    }
+  };
+
+  const loadRevisions = async () => {
+    if (!user || !isAdmin) return;
+    setRevisionsLoading(true);
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'revisions'), orderBy('createdAt', 'desc'), limit(40))
+      );
+      setRevisions(snap.docs.map((d) => d.data() as RevisionRecord));
+    } catch (err) {
+      console.error('Failed to load revisions:', err);
+    } finally {
+      setRevisionsLoading(false);
+    }
+  };
+
+  const handleOpenRevision = (filter: RevisionPage | 'all' = 'all') => {
+    setRevisionFilter(filter);
+    setShowRevisionModal(true);
+    loadRevisions();
+  };
+
+  const handleSaveManualRevision = async () => {
+    if (!user || !isAdmin) return;
+    setSavingManualRevision(true);
+    try {
+      if (activeTab === 'nebenkosten') {
+        if (editingBlanko) {
+          await recordRevision(
+            'blanko',
+            'blanko',
+            lang === 'de'
+              ? 'Manueller Stand: Blanko (Vorlage)'
+              : 'Manuel Kayıt: Blanko (Şablon)',
+            { yearData: blankoData },
+            true
+          );
+        } else {
+          await recordRevision(
+            'nebenkosten',
+            String(selectedYear),
+            lang === 'de'
+              ? `Manueller Stand: Nebenkosten ${selectedYear}`
+              : `Manuel Kayıt: Yan Giderler ${selectedYear}`,
+            { yearData },
+            true
+          );
+        }
+      } else if (activeTab === 'waste') {
+        await recordRevision(
+          'waste',
+          String(selectedYear),
+          lang === 'de'
+            ? `Manueller Stand: Müllkalender ${selectedYear}`
+            : `Manuel Kayıt: Çöp Takvimi ${selectedYear}`,
+          { calendarData, events: wasteEvents },
+          true
+        );
+      } else if (activeTab === 'kasse') {
+        await recordRevision(
+          'kasse',
+          'kasse',
+          lang === 'de'
+            ? `Manueller Stand: Kasse (${kasseEntries.length} Einträge)`
+            : `Manuel Kayıt: Kasa (${kasseEntries.length} kayıt)`,
+          compactKasseSnapshot(kasseEntries),
+          true
+        );
+      } else {
+        await recordRevision(
+          'building',
+          'main',
+          lang === 'de'
+            ? 'Manueller Stand: Gebäude & Farben'
+            : 'Manuel Kayıt: Bina ve Renkler',
+          { building },
+          true
+        );
+      }
+      await loadRevisions();
+    } finally {
+      setSavingManualRevision(false);
+    }
+  };
+
+  const handleRestoreRevision = async (rev: RevisionRecord) => {
+    if (!user || !isAdmin) return;
+    setRestoringRevisionId(rev.id);
+    try {
+      const restoreLabel =
+        lang === 'de'
+          ? `Wiederhergestellt aus Revision: ${rev.summary}`
+          : `Revizyondan geri yüklendi: ${rev.summary}`;
+
+      if (rev.page === 'nebenkosten' && rev.snapshot.yearData) {
+        const snapYear = rev.snapshot.yearData as NebenkostenYearData;
+        // Backup current state first
+        await recordRevision(
+          'nebenkosten',
+          String(selectedYear),
+          lang === 'de'
+            ? `Auto-Sicherung vor Wiederherstellung (${selectedYear})`
+            : `Geri yükleme öncesi otomatik yedek (${selectedYear})`,
+          { yearData },
+          true
+        );
+        setEditingBlanko(false);
+        setSelectedYear(snapYear.year);
+        setYearData(snapYear);
+        await setDoc(doc(db, 'nebenkostenYears', String(snapYear.year)), {
+          year: snapYear.year,
+          monthlyItems: snapYear.monthlyItems || [],
+          quarterlyItems: snapYear.quarterlyItems || [],
+          settlementMode: snapYear.settlementMode || 'guthaben',
+          settlementPersonOverrides: snapYear.settlementPersonOverrides || {},
+          settlementItems: snapYear.settlementItems || [],
+          ...(snapYear.quarterlySettlementModes
+            ? { quarterlySettlementModes: snapYear.quarterlySettlementModes }
+            : {}),
+          cellStyles: snapYear.cellStyles || {},
+          updatedAt: serverTimestamp(),
+          updatedBy: user.uid,
+        });
+        await recordRevision(
+          'nebenkosten',
+          String(snapYear.year),
+          restoreLabel,
+          { yearData: snapYear },
+          true
+        );
+        setActiveTab('nebenkosten');
+      } else if (rev.page === 'blanko' && rev.snapshot.yearData) {
+        const snapBlanko = {
+          ...(rev.snapshot.yearData as NebenkostenYearData),
+          year: 2000,
+        };
+        setBlankoData(snapBlanko);
+        await setDoc(doc(db, 'nebenkostenYears', 'blanko'), {
+          year: 2000,
+          monthlyItems: snapBlanko.monthlyItems || [],
+          quarterlyItems: snapBlanko.quarterlyItems || [],
+          settlementMode: snapBlanko.settlementMode || 'guthaben',
+          settlementPersonOverrides: snapBlanko.settlementPersonOverrides || {},
+          settlementItems: snapBlanko.settlementItems || [],
+          ...(snapBlanko.quarterlySettlementModes
+            ? { quarterlySettlementModes: snapBlanko.quarterlySettlementModes }
+            : {}),
+          cellStyles: snapBlanko.cellStyles || {},
+          updatedAt: serverTimestamp(),
+          updatedBy: user.uid,
+        });
+        await recordRevision(
+          'blanko',
+          'blanko',
+          restoreLabel,
+          { yearData: snapBlanko },
+          true
+        );
+        setEditingBlanko(true);
+        setActiveTab('nebenkosten');
+      } else if (rev.page === 'waste' && rev.snapshot.calendarData) {
+        const snapCal = rev.snapshot.calendarData as WasteCalendarYearData;
+        const snapEvents = (rev.snapshot.events || []) as WasteEvent[];
+        const yearKey = String(snapCal.year);
+        await recordRevision(
+          'waste',
+          String(selectedYear),
+          lang === 'de'
+            ? `Auto-Sicherung vor Wiederherstellung (${selectedYear})`
+            : `Geri yükleme öncesi otomatik yedek (${selectedYear})`,
+          { calendarData, events: wasteEvents },
+          true
+        );
+        setSelectedYear(snapCal.year);
+        setCalendarData(snapCal);
+        setWasteEvents(snapEvents);
+        await setDoc(doc(db, 'wasteCalendarYears', yearKey), {
+          year: snapCal.year,
+          monthlyAssignments: snapCal.monthlyAssignments || {},
+          customHolidays: snapCal.customHolidays || [],
+          sourceLabel: snapCal.sourceLabel || '',
+          snowWeeklyAssignments: snapCal.snowWeeklyAssignments || {},
+          snowColor: snapCal.snowColor || '#0284c7',
+          cellStyles: snapCal.cellStyles || {},
+          updatedAt: serverTimestamp(),
+          updatedBy: user.uid,
+        });
+        if (snapEvents.length > 0) {
+          const batch = writeBatch(db);
+          for (let m = 1; m <= 12; m++) {
+            const mKey = String(m).padStart(2, '0');
+            const prefix = `${yearKey}-${mKey}-`;
+            batch.set(doc(db, 'wasteCalendarYears', yearKey, 'months', mKey), {
+              monthKey: mKey,
+              events: snapEvents.filter((e) => e.date.startsWith(prefix)).slice(0, 45),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+        await recordRevision(
+          'waste',
+          yearKey,
+          restoreLabel,
+          { calendarData: snapCal, events: snapEvents },
+          true
+        );
+        setActiveTab('waste');
+      } else if (rev.page === 'kasse' && Array.isArray(rev.snapshot.entries)) {
+        const snapEntries = rev.snapshot.entries as KasseEntry[];
+        await recordRevision(
+          'kasse',
+          'kasse',
+          lang === 'de'
+            ? `Auto-Sicherung vor Wiederherstellung (${kasseEntries.length} Einträge)`
+            : `Geri yükleme öncesi otomatik yedek (${kasseEntries.length} kayıt)`,
+          compactKasseSnapshot(kasseEntries),
+          true
+        );
+        const batch = writeBatch(db);
+        const snapIds = new Set(snapEntries.map((e) => e.id));
+        kasseEntries.forEach((cur) => {
+          if (!snapIds.has(cur.id)) {
+            batch.delete(doc(db, 'kasseEntries', cur.id));
+          }
+        });
+        snapEntries.forEach((entry) => {
+          batch.set(doc(db, 'kasseEntries', entry.id), {
+            id: entry.id,
+            type: entry.type,
+            amount: Number(entry.amount) || 0.01,
+            date: entry.date,
+            note: (entry.note || '').slice(0, 300),
+            year: Number(entry.year) || parseInt(entry.date.slice(0, 4), 10) || selectedYear,
+            ...(entry.receiptId ? { receiptId: entry.receiptId } : {}),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            createdBy: user.uid,
+            updatedBy: user.uid,
+          });
+        });
+        await batch.commit();
+        await recordRevision(
+          'kasse',
+          'kasse',
+          restoreLabel,
+          compactKasseSnapshot(snapEntries),
+          true
+        );
+        setActiveTab('kasse');
+      } else if (rev.page === 'building' && rev.snapshot.building) {
+        const snapB = rev.snapshot.building as BuildingConfig;
+        setBuilding(snapB);
+        await setDoc(doc(db, 'buildingConfig', 'main'), {
+          address: snapB.address,
+          city: snapB.city,
+          activeYear: snapB.activeYear,
+          apartments: snapB.apartments,
+          providers: snapB.providers,
+          cellStyles: snapB.cellStyles || {},
+          updatedAt: serverTimestamp(),
+          updatedBy: user.uid,
+        });
+        await recordRevision(
+          'building',
+          'main',
+          restoreLabel,
+          { building: snapB },
+          true
+        );
+      }
+
+      await loadRevisions();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `revisions/restore/${rev.id}`);
+    } finally {
+      setRestoringRevisionId(null);
+    }
+  };
+
+  const handleDeleteRevision = async (rev: RevisionRecord) => {
+    if (!user || !isAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'revisions', rev.id));
+      setRevisions((prev) => prev.filter((r) => r.id !== rev.id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `revisions/${rev.id}`);
+    }
+  };
+
+  const handleSaveKasseSnapshot = async () => {
+    if (!user || !isAdmin) return;
+    try {
+      await waitForPendingWrites(db);
+    } catch {
+      // continue writing revision even if offline cache is pending
+    }
+    const nowTotal = kasseEntries.reduce(
+      (sum, e) => sum + (e.type === 'in' ? e.amount : -e.amount),
+      0
+    );
+    await recordRevision(
+      'kasse',
+      'kasse',
+      lang === 'de'
+        ? `Kasse gespeichert (${kasseEntries.length} Einträge · Saldo ${nowTotal.toFixed(2)} €)`
+        : `Kasa kaydedildi (${kasseEntries.length} kayıt · Bakiye ${nowTotal.toFixed(2)} €)`,
+      compactKasseSnapshot(kasseEntries),
+      true
+    );
+  };
+
   const handleAddKasseEntry = async (entry: {
     type: KasseEntryType;
     amount: number;
@@ -1283,7 +1673,7 @@ export default function App() {
     const cleanAmount = Math.round(entry.amount * 100) / 100;
     const cleanNote = entry.note.trim().slice(0, 300);
     try {
-      await setDoc(doc(db, 'kasseEntries', id), {
+      const nextEntry: KasseEntry = {
         id,
         type: entry.type,
         amount: cleanAmount,
@@ -1291,11 +1681,21 @@ export default function App() {
         note: cleanNote,
         year,
         ...(entry.receiptId ? { receiptId: entry.receiptId } : {}),
+      };
+      await setDoc(doc(db, 'kasseEntries', id), {
+        ...nextEntry,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         createdBy: user.uid,
         updatedBy: user.uid,
       });
+      await recordRevision(
+        'kasse',
+        'kasse',
+        `Kasse ${entry.type === 'in' ? '+' : '−'}${cleanAmount.toFixed(2)} €${cleanNote ? ` · ${cleanNote}` : ''}`,
+        compactKasseSnapshot([nextEntry, ...kasseEntries]),
+        true
+      );
       await notifyKasseEvent(entry.type, {
         type: entry.type,
         amount: cleanAmount,
@@ -1335,6 +1735,28 @@ export default function App() {
         payload.receiptId = updates.receiptId;
       }
       await updateDoc(doc(db, 'kasseEntries', entry.id), payload);
+      const nextList = kasseEntries.map((e) =>
+        e.id === entry.id
+          ? {
+              ...e,
+              type: updates.type,
+              amount: cleanAmount,
+              date: updates.date,
+              note: cleanNote,
+              year,
+              ...(updates.receiptId !== undefined ? { receiptId: updates.receiptId } : {}),
+            }
+          : e
+      );
+      await recordRevision(
+        'kasse',
+        'kasse',
+        lang === 'de'
+          ? `Kasse geändert: ${updates.type === 'in' ? '+' : '−'}${cleanAmount.toFixed(2)} €${cleanNote ? ` · ${cleanNote}` : ''}`
+          : `Kasa düzenlendi: ${updates.type === 'in' ? '+' : '−'}${cleanAmount.toFixed(2)} €${cleanNote ? ` · ${cleanNote}` : ''}`,
+        compactKasseSnapshot(nextList),
+        true
+      );
       await notifyKasseEvent('update', {
         type: updates.type,
         amount: cleanAmount,
@@ -1351,7 +1773,17 @@ export default function App() {
     const existing = kasseEntries.find((e) => e.id === entryId);
     try {
       await deleteDoc(doc(db, 'kasseEntries', entryId));
+      const nextList = kasseEntries.filter((e) => e.id !== entryId);
       if (existing) {
+        await recordRevision(
+          'kasse',
+          'kasse',
+          lang === 'de'
+            ? `Kasse gelöscht: ${existing.type === 'in' ? '+' : '−'}${existing.amount.toFixed(2)} €${existing.note ? ` · ${existing.note}` : ''}`
+            : `Kasa silindi: ${existing.type === 'in' ? '+' : '−'}${existing.amount.toFixed(2)} €${existing.note ? ` · ${existing.note}` : ''}`,
+          compactKasseSnapshot(nextList),
+          true
+        );
         await notifyKasseEvent('delete', {
           type: existing.type,
           amount: existing.amount,
@@ -1402,6 +1834,14 @@ export default function App() {
         updatedAt: serverTimestamp(),
         updatedBy: user.uid,
       });
+      await recordRevision(
+        'building',
+        'main',
+        lang === 'de'
+          ? 'Gebäude / Anbieter / App-Farben gespeichert'
+          : 'Bina / Sağlayıcılar / Genel renkler kaydedildi',
+        { building: next }
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'buildingConfig/main');
     }
@@ -1438,6 +1878,14 @@ export default function App() {
           updatedAt: serverTimestamp(),
           updatedBy: user.uid,
         });
+        await recordRevision(
+          'blanko',
+          'blanko',
+          lang === 'de'
+            ? 'Blanko (Vorlage) aktualisiert'
+            : 'Blanko (Şablon) güncellendi',
+          { yearData: normalizedBlanko }
+        );
       } catch (err) {
         handleFirestoreError(
           err,
@@ -1466,6 +1914,14 @@ export default function App() {
         updatedAt: serverTimestamp(),
         updatedBy: user.uid,
       });
+      await recordRevision(
+        'nebenkosten',
+        yearKey,
+        lang === 'de'
+          ? `Nebenkosten ${yearKey} gespeichert (${next.monthlyItems.length} M. / ${next.quarterlyItems.length} Q. / ${next.settlementItems.length} G.)`
+          : `Yan Giderler ${yearKey} kaydedildi (${next.monthlyItems.length} A. / ${next.quarterlyItems.length} 3A. / ${next.settlementItems.length} G.)`,
+        { yearData: next }
+      );
     } catch (err) {
       handleFirestoreError(
         err,
@@ -1498,6 +1954,14 @@ export default function App() {
         updatedAt: serverTimestamp(),
         updatedBy: user.uid,
       });
+      await recordRevision(
+        'waste',
+        yearKey,
+        lang === 'de'
+          ? `Müll- & Winterkalender ${yearKey} gespeichert`
+          : `Çöp & Kış Takvimi ${yearKey} kaydedildi`,
+        { calendarData: normalized, events: wasteEvents }
+      );
     } catch (err) {
       handleFirestoreError(
         err,
@@ -1537,6 +2001,14 @@ export default function App() {
         });
       }
       await batch.commit();
+      await recordRevision(
+        'waste',
+        yearKey,
+        lang === 'de'
+          ? `Abfuhrtermine ${yearKey} aktualisiert (${nextEvents.length} Termine)`
+          : `Çöp tarihleri ${yearKey} güncellendi (${nextEvents.length} tarih)`,
+        { calendarData, events: nextEvents }
+      );
     } catch (err) {
       handleFirestoreError(
         err,
@@ -2192,7 +2664,7 @@ export default function App() {
 
             {inIframe && (
               <a
-                href={window.location.href}
+                href={getCanonicalAppUrl() || window.location.href}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 transition-colors"
@@ -2778,19 +3250,35 @@ export default function App() {
               )}
             </div>
             {isAdmin && (
-              <button
-                type="button"
-                onClick={() => setGlobalPaletteOpen((v) => !v)}
-                title={lang === 'de' ? 'App-Farbpalette' : 'Genel Renk Paleti'}
-                aria-label={lang === 'de' ? 'App-Farbpalette' : 'Genel Renk Paleti'}
-                className={`p-1.5 rounded-lg border transition-colors ${
-                  globalPaletteOpen
-                    ? 'bg-amber-100 border-amber-400 text-amber-900'
-                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <Palette className="w-3.5 h-3.5" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleOpenRevision('all')}
+                  title={
+                    lang === 'de'
+                      ? 'Revision / Änderungsverlauf'
+                      : 'Revizyon Geçmişi'
+                  }
+                  aria-label="Revision"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 text-[11px] font-semibold transition-colors"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">Revision</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGlobalPaletteOpen((v) => !v)}
+                  title={lang === 'de' ? 'App-Farbpalette' : 'Genel Renk Paleti'}
+                  aria-label={lang === 'de' ? 'App-Farbpalette' : 'Genel Renk Paleti'}
+                  className={`p-1.5 rounded-lg border transition-colors ${
+                    globalPaletteOpen
+                      ? 'bg-amber-100 border-amber-400 text-amber-900'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Palette className="w-3.5 h-3.5" />
+                </button>
+              </>
             )}
             <span className="hidden sm:inline-flex items-center gap-1.5 text-xs opacity-80 whitespace-nowrap shrink-0">
               {isAdmin ? (
@@ -3141,6 +3629,7 @@ export default function App() {
                 monthly: true,
                 providers: true,
                 quarterly: true,
+                quarterlySettlement: true,
                 settlement: true,
                 steuererklaerung: false,
                 wasteMonthly: false,
@@ -3153,6 +3642,7 @@ export default function App() {
                 monthly: true,
                 providers: true,
                 quarterly: true,
+                quarterlySettlement: true,
                 settlement: true,
                 steuererklaerung: false,
                 wasteMonthly: false,
@@ -3165,6 +3655,7 @@ export default function App() {
                 monthly: false,
                 providers: false,
                 quarterly: false,
+                quarterlySettlement: false,
                 settlement: false,
                 steuererklaerung: true,
                 wasteMonthly: false,
@@ -3253,7 +3744,9 @@ export default function App() {
                 monthly: false,
                 providers: false,
                 quarterly: false,
+                quarterlySettlement: false,
                 settlement: false,
+                steuererklaerung: false,
                 wasteMonthly: false,
                 wasteYearly: false,
                 kasse: true,
@@ -3264,12 +3757,16 @@ export default function App() {
                 monthly: false,
                 providers: false,
                 quarterly: false,
+                quarterlySettlement: false,
                 settlement: false,
+                steuererklaerung: false,
                 wasteMonthly: false,
                 wasteYearly: false,
                 kasse: true,
               })
             }
+            onSaveKasseSnapshot={isAdmin ? handleSaveKasseSnapshot : undefined}
+            onOpenRevision={isAdmin ? () => handleOpenRevision('kasse') : undefined}
             cellStyles={building.cellStyles || {}}
             onSaveCellStyles={isAdmin ? handleSaveBuildingCellStyles : undefined}
           />
@@ -3401,6 +3898,22 @@ export default function App() {
             setGlobalColorTarget(null);
           }}
           onClose={() => setGlobalColorTarget(null)}
+        />
+      )}
+
+      {showRevisionModal && isAdmin && (
+        <RevisionModal
+          lang={lang}
+          revisions={revisions}
+          loading={revisionsLoading}
+          restoringId={restoringRevisionId}
+          savingManual={savingManualRevision}
+          defaultFilter={revisionFilter}
+          onRefresh={loadRevisions}
+          onSaveManualSnapshot={handleSaveManualRevision}
+          onRestore={handleRestoreRevision}
+          onDelete={handleDeleteRevision}
+          onClose={() => setShowRevisionModal(false)}
         />
       )}
 

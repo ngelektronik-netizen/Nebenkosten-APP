@@ -88,6 +88,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                   monthly: true,
                   providers: true,
                   quarterly: true,
+                  quarterlySettlement: true,
                   settlement: true,
                   steuererklaerung: false,
                   wasteMonthly: false,
@@ -106,6 +107,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                   monthly: false,
                   providers: false,
                   quarterly: false,
+                  quarterlySettlement: false,
                   settlement: false,
                   steuererklaerung: true,
                   wasteMonthly: false,
@@ -124,7 +126,9 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                   monthly: true,
                   providers: true,
                   quarterly: false,
+                  quarterlySettlement: false,
                   settlement: false,
+                  steuererklaerung: false,
                   wasteMonthly: false,
                   wasteYearly: false,
                   kasse: false,
@@ -141,7 +145,9 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                   monthly: false,
                   providers: false,
                   quarterly: true,
+                  quarterlySettlement: false,
                   settlement: false,
+                  steuererklaerung: false,
                   wasteMonthly: false,
                   wasteYearly: false,
                   kasse: false,
@@ -149,7 +155,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
               }
               className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg"
             >
-              {de ? 'Nur 3 Monate' : 'Sadece 3 Aylık'}
+              {de ? 'Nur 3 Monate NK' : 'Sadece 3 Aylık NK'}
             </button>
             <button
               type="button"
@@ -158,7 +164,28 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                   monthly: false,
                   providers: false,
                   quarterly: false,
+                  quarterlySettlement: true,
+                  settlement: false,
+                  steuererklaerung: false,
+                  wasteMonthly: false,
+                  wasteYearly: false,
+                  kasse: false,
+                })
+              }
+              className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg"
+            >
+              {de ? '3 Monate Guth./Nachz.' : '3 Aylık Guth./Nachz.'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChange({
+                  monthly: false,
+                  providers: false,
+                  quarterly: false,
+                  quarterlySettlement: false,
                   settlement: true,
+                  steuererklaerung: false,
                   wasteMonthly: false,
                   wasteYearly: false,
                   kasse: false,
@@ -177,7 +204,9 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                   monthly: false,
                   providers: false,
                   quarterly: false,
+                  quarterlySettlement: false,
                   settlement: false,
+                  steuererklaerung: false,
                   wasteMonthly: true,
                   wasteYearly: true,
                   kasse: false,
@@ -194,7 +223,9 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                   monthly: false,
                   providers: false,
                   quarterly: false,
+                  quarterlySettlement: false,
                   settlement: false,
+                  steuererklaerung: false,
                   wasteMonthly: false,
                   wasteYearly: false,
                   kasse: true,
@@ -235,9 +266,16 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                 onChange={() => toggle('quarterly')}
                 className="rounded border-slate-300 w-4 h-4 shrink-0"
               />
-              <span>
-                {t.quarterlyTitle} &amp; {t.quartalZahlTitle}
-              </span>
+              <span>{t.quarterlyTitle}</span>
+            </label>
+            <label className="flex items-center gap-3 p-2.5 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
+              <input
+                type="checkbox"
+                checked={Boolean(selection.quarterlySettlement)}
+                onChange={() => toggle('quarterlySettlement')}
+                className="rounded border-slate-300 w-4 h-4 shrink-0"
+              />
+              <span>{t.quartalZahlTitle}</span>
             </label>
             <label className="flex items-center gap-3 p-2.5 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
               <input

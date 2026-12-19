@@ -1,14 +1,17 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  Check,
   Edit3,
   FileText,
+  History,
   Image as ImageIcon,
   Loader2,
   Minus,
   Palette,
   Plus,
   Printer,
+  Save,
   Trash2,
   X,
 } from 'lucide-react';
@@ -54,6 +57,8 @@ interface KassePageProps {
   onDeleteEntry: (entryId: string) => Promise<void>;
   onOpenPrintModal: () => void;
   onOpenScreenshotModal?: () => void;
+  onSaveKasseSnapshot?: () => Promise<void>;
+  onOpenRevision?: () => void;
   cellStyles?: Record<string, CellStyleOverride>;
   onSaveCellStyles?: (next: Record<string, CellStyleOverride>) => Promise<void>;
 }
@@ -81,6 +86,8 @@ export const KassePage: React.FC<KassePageProps> = ({
   onDeleteEntry,
   onOpenPrintModal,
   onOpenScreenshotModal,
+  onSaveKasseSnapshot,
+  onOpenRevision,
   cellStyles = {},
   onSaveCellStyles,
 }) => {
@@ -116,6 +123,8 @@ export const KassePage: React.FC<KassePageProps> = ({
   const [showReport, setShowReport] = useState(false);
   const [reportPrintMode, setReportPrintMode] = useState(false);
   const [savingShot, setSavingShot] = useState(false);
+  const [savingSnapshot, setSavingSnapshot] = useState(false);
+  const [savedFeedback, setSavedFeedback] = useState<string | null>(null);
 
   const mainCaptureRef = useRef<HTMLDivElement>(null);
   const reportCaptureRef = useRef<HTMLDivElement>(null);
@@ -608,6 +617,51 @@ export const KassePage: React.FC<KassePageProps> = ({
                     <Camera className="w-3.5 h-3.5" />
                     {t.takePhotoBtn}
                   </button>
+                  {onSaveKasseSnapshot && (
+                    <button
+                      type="button"
+                      disabled={savingSnapshot}
+                      onClick={async () => {
+                        setSavingSnapshot(true);
+                        setSavedFeedback(null);
+                        try {
+                          await onSaveKasseSnapshot();
+                          const nowStr = new Date().toLocaleTimeString(
+                            de ? 'de-DE' : 'tr-TR',
+                            { hour: '2-digit', minute: '2-digit' }
+                          );
+                          setSavedFeedback(
+                            de
+                              ? `Gespeichert (${nowStr})`
+                              : `Kaydedildi (${nowStr})`
+                          );
+                          setTimeout(() => setSavedFeedback(null), 4000);
+                        } finally {
+                          setSavingSnapshot(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-blue-700 text-white rounded-lg hover:bg-blue-800 disabled:opacity-60 transition-colors"
+                    >
+                      {savingSnapshot ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : savedFeedback ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Save className="w-3.5 h-3.5" />
+                      )}
+                      {savedFeedback || (de ? 'Speichern' : 'Kaydet')}
+                    </button>
+                  )}
+                  {onOpenRevision && (
+                    <button
+                      type="button"
+                      onClick={onOpenRevision}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-900 rounded-lg hover:bg-amber-100 transition-colors"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      Revision
+                    </button>
+                  )}
                 </>
               )}
 

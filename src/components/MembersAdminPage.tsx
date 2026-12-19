@@ -801,7 +801,45 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
               {de ? 'Registrierte Mitglieder' : 'Kayıtlı Üyeler'} ({members.length})
             </h2>
           </div>
-          {renderPaletteBtn('loginMembers', de ? 'Mitglieder' : 'Üyeler')}
+          <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+            {members.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const anyHidden = members.some(
+                    (m) => memberPasscodes[m.uid] && !revealedUids[m.uid]
+                  );
+                  const next: Record<string, boolean> = {};
+                  members.forEach((m) => {
+                    next[m.uid] = anyHidden;
+                  });
+                  setRevealedUids(next);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border border-slate-300 bg-white text-slate-800 hover:bg-slate-100"
+                title={
+                  de
+                    ? 'Alle Passwörter anzeigen / verbergen'
+                    : 'Tüm Parolaları Göster / Gizle'
+                }
+              >
+                {members.some((m) => memberPasscodes[m.uid] && !revealedUids[m.uid]) ? (
+                  <Eye className="w-3.5 h-3.5 text-blue-700" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5 text-slate-700" />
+                )}
+                <span>
+                  {members.some((m) => memberPasscodes[m.uid] && !revealedUids[m.uid])
+                    ? de
+                      ? 'Alle zeigen'
+                      : 'Tümünü Göster'
+                    : de
+                      ? 'Alle verbergen'
+                      : 'Tümünü Gizle'}
+                </span>
+              </button>
+            )}
+            {renderPaletteBtn('loginMembers', de ? 'Mitglieder' : 'Üyeler')}
+          </div>
         </div>
 
         {memberPwFeedback && (
@@ -918,33 +956,50 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
                     ) : (
                       <div className="flex items-center gap-1.5">
                         {pwRec ? (
-                          <>
-                            <span className="font-mono-num text-xs font-semibold bg-white border border-slate-300 px-2.5 py-1 rounded">
-                              {isRevealed ? pwRec.passcode : '••••••'}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setRevealedUids((prev) => ({
-                                  ...prev,
-                                  [m.uid]: !prev[m.uid],
-                                }))
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-800 font-medium text-xs hover:bg-slate-100"
-                              aria-label={isRevealed ? 'Gizle' : 'Göster'}
-                            >
-                              {isRevealed ? (
-                                <EyeOff className="w-4 h-4 text-slate-700" />
-                              ) : (
-                                <Eye className="w-4 h-4 text-blue-700" />
-                              )}
-                            </button>
-                          </>
+                          <span className="font-mono-num text-xs font-semibold bg-white border border-slate-300 px-2.5 py-1 rounded">
+                            {isRevealed ? pwRec.passcode : '••••••'}
+                          </span>
                         ) : (
-                          <span className="text-[11px] text-slate-400 italic">
+                          <span className="text-[11px] text-slate-500 italic bg-white border border-dashed border-slate-300 px-2 py-1 rounded">
                             {de ? 'Nicht gesetzt' : 'Belirlenmedi'}
                           </span>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (pwRec) {
+                              setRevealedUids((prev) => ({
+                                ...prev,
+                                [m.uid]: !prev[m.uid],
+                              }));
+                            } else {
+                              setEditingPwUid(m.uid);
+                              setEditingPwValue('');
+                              setShowEditPwValue(true);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-800 font-medium text-xs hover:bg-slate-100"
+                          title={
+                            pwRec
+                              ? isRevealed
+                                ? de
+                                  ? 'Verbergen'
+                                  : 'Gizle'
+                                : de
+                                  ? 'Anzeigen'
+                                  : 'Göster'
+                              : de
+                                ? 'Noch kein Passwort — klicken zum Setzen'
+                                : 'Parola yok — belirlemek için tıklayın'
+                          }
+                          aria-label={isRevealed ? 'Gizle' : 'Göster'}
+                        >
+                          {pwRec && isRevealed ? (
+                            <EyeOff className="w-4 h-4 text-slate-700" />
+                          ) : (
+                            <Eye className="w-4 h-4 text-blue-700" />
+                          )}
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -1118,41 +1173,49 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
                         ) : (
                           <div className="inline-flex items-center gap-1.5">
                             {pwRec ? (
-                              <>
-                                <span className="font-mono-num text-xs bg-slate-100 border border-slate-200 px-2 py-0.5 rounded min-w-[74px] text-center">
-                                  {isRevealed ? pwRec.passcode : '••••••'}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setRevealedUids((prev) => ({
-                                      ...prev,
-                                      [m.uid]: !prev[m.uid],
-                                    }))
-                                  }
-                                  className="p-1 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                                  title={
-                                    isRevealed
-                                      ? de
-                                        ? 'Verbergen'
-                                        : 'Parolayı Gizle'
-                                      : de
-                                        ? 'Anzeigen'
-                                        : 'Parolayı Göster'
-                                  }
-                                >
-                                  {isRevealed ? (
-                                    <EyeOff className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <Eye className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                              </>
+                              <span className="font-mono-num text-xs bg-slate-100 border border-slate-200 px-2 py-0.5 rounded min-w-[74px] text-center">
+                                {isRevealed ? pwRec.passcode : '••••••'}
+                              </span>
                             ) : (
-                              <span className="text-[11px] text-slate-400 italic">
+                              <span className="text-[11px] text-slate-500 italic bg-slate-50 border border-dashed border-slate-300 px-2 py-0.5 rounded">
                                 {de ? 'Nicht gesetzt' : 'Yok'}
                               </span>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (pwRec) {
+                                  setRevealedUids((prev) => ({
+                                    ...prev,
+                                    [m.uid]: !prev[m.uid],
+                                  }));
+                                } else {
+                                  setEditingPwUid(m.uid);
+                                  setEditingPwValue('');
+                                  setShowEditPwValue(true);
+                                }
+                              }}
+                              className="p-1.5 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                              title={
+                                pwRec
+                                  ? isRevealed
+                                    ? de
+                                      ? 'Verbergen'
+                                      : 'Parolayı Gizle'
+                                    : de
+                                      ? 'Anzeigen'
+                                      : 'Parolayı Göster'
+                                  : de
+                                    ? 'Noch kein Passwort — klicken zum Setzen'
+                                    : 'Henüz parola yok — belirlemek için tıklayın'
+                              }
+                            >
+                              {pwRec && isRevealed ? (
+                                <EyeOff className="w-4 h-4 text-slate-700" />
+                              ) : (
+                                <Eye className="w-4 h-4 text-blue-700" />
+                              )}
+                            </button>
                             <button
                               type="button"
                               onClick={() => {

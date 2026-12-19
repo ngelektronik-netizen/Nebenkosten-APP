@@ -131,11 +131,32 @@ export interface PrintSelection {
   monthly: boolean;
   providers: boolean;
   quarterly: boolean;
+  quarterlySettlement?: boolean;
   settlement: boolean;
   steuererklaerung?: boolean;
   wasteMonthly: boolean;
   wasteYearly: boolean;
   kasse?: boolean;
+}
+
+export type RevisionPage =
+  | 'nebenkosten'
+  | 'blanko'
+  | 'waste'
+  | 'kasse'
+  | 'building';
+
+export interface RevisionRecord {
+  id: string;
+  page: RevisionPage;
+  targetKey: string;
+  summary: string;
+  authorUid: string;
+  authorName: string;
+  authorEmail: string;
+  savedAtIso: string;
+  snapshot: Record<string, unknown>;
+  createdAt?: { seconds?: number; toDate?: () => Date } | null;
 }
 
 export type KasseEntryType = 'in' | 'out';

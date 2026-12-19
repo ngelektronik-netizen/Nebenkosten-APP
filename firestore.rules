@@ -190,6 +190,21 @@ service cloud.firestore {
         data.updatedBy is string && data.updatedBy in ['admin', 'member'];
     }
 
+    function isValidRevision(data) {
+      return data.keys().hasAll(['id', 'page', 'targetKey', 'summary', 'authorUid', 'authorName', 'authorEmail', 'savedAtIso', 'snapshot', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'page', 'targetKey', 'summary', 'authorUid', 'authorName', 'authorEmail', 'savedAtIso', 'snapshot', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.page is string && data.page in ['nebenkosten', 'blanko', 'waste', 'kasse', 'building'] &&
+        isValidId(data.targetKey) && data.targetKey.size() <= 64 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
+        data.authorEmail is string && data.authorEmail.size() >= 3 && data.authorEmail.size() <= 160 &&
+        data.savedAtIso is string && data.savedAtIso.size() >= 10 && data.savedAtIso.size() <= 40 &&
+        data.snapshot is map && data.snapshot.size() <= 20 &&
+        data.createdAt is timestamp;
+    }
+
     match /buildingConfig/{configId} {
       allow get: if isValidId(configId) && (isAdmin() || isApprovedMember());
       allow list: if isAdmin() || isApprovedMember();
@@ -377,6 +392,18 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isVerified() && (
         isAdmin() || (uid == request.auth.uid && isApprovedMember())
       );
+    }
+
+    match /revisions/{revisionId} {
+      allow get: if isValidId(revisionId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(revisionId) &&
+        isValidRevision(incoming()) &&
+        incoming().id == revisionId &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(revisionId);
     }
   }
 }
