@@ -21,6 +21,19 @@ async function startServer() {
 
   app.use(express.json({ limit: '16mb' }));
 
+  app.get('/manifest.json', (_req, res, next) => {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    next();
+  });
+
+  app.get('/sw.js', (_req, res, next) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.setHeader('Cache-Control', 'no-cache');
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });

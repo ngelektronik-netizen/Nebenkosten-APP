@@ -81,6 +81,7 @@ import { MembersAdminPage } from './components/MembersAdminPage';
 import { ColorPopover } from './components/ColorPopover';
 import { PrintModal } from './components/PrintModal';
 import { PrintSheet } from './components/PrintSheet';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { type Lang, useT } from './lib/i18n';
 import { deleteReceiptPhoto } from './lib/receipts';
 
@@ -1938,6 +1939,8 @@ export default function App() {
                   : 'Alternatif Yönlendirme ile Giriş Yap'}
               </button>
             )}
+
+            <PWAInstallButton lang={lang} variant="card" />
           </div>
 
           <p className="text-xs text-slate-500 leading-relaxed">
@@ -2371,7 +2374,7 @@ export default function App() {
     >
       {/* Top Brand Bar + Always-Visible 5-Button Navigation Bar (Portrait & Landscape) */}
       <header
-        className="sticky top-0 z-40 w-full bg-white border-b border-slate-200 shadow-xs shrink-0 no-print"
+        className="sticky top-0 z-40 w-full bg-white border-b border-slate-200 shadow-xs shrink-0 no-print pt-[env(safe-area-inset-top)]"
         style={getAppStyle('app:header')}
       >
         <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 flex items-center justify-between gap-2">
@@ -2384,8 +2387,9 @@ export default function App() {
             Pastor-Löh-Str. 37
           </button>
 
-          {/* Language switch + global palette (admin) + account action */}
+          {/* Language switch + PWA install + sync + global palette (admin) + account action */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <PWAInstallButton lang={lang} variant="header" />
             <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
               <button
                 type="button"
@@ -3067,6 +3071,8 @@ export default function App() {
           onClose={() => setGlobalColorTarget(null)}
         />
       )}
+
+      <OfflineIndicator lang={lang} />
     </div>
   );
 }
