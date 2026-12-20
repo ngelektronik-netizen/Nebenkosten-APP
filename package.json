@@ -1,3 +1,4 @@
+
 {
   "name": "react-example",
   "private": true,
@@ -38,7 +39,6 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
-    "@types/express": "^4.17.21",
-    "wrangler": "^4.54.0"
+    "@types/express": "^4.17.21"
   }
 }
