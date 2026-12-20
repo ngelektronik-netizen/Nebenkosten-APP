@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  Camera,
   CheckCircle2,
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
   LogOut,
   Mail,
   Palette,
@@ -19,17 +21,26 @@ import type {
   AccessRequest,
   Apartment,
   CellStyleOverride,
+  MemberAvatar,
   MemberPasscodeRecord,
   MemberRecord,
 } from '../types/app';
 import type { Lang } from '../lib/i18n';
+import {
+  PRESET_AVATAR_EMOJIS,
+  deleteMemberAvatar,
+  saveMemberAvatarEmoji,
+  saveMemberAvatarPhoto,
+} from '../lib/avatars';
 import { ColorPopover, type ColorScope } from './ColorPopover';
 
 interface MembersAdminPageProps {
   lang: Lang;
   isAdmin: boolean;
+  currentUid: string;
   currentEmail: string;
   currentMember: MemberRecord | null;
+  avatars?: Record<string, MemberAvatar>;
   apartments: Apartment[];
   requests: AccessRequest[];
   members: MemberRecord[];
@@ -66,8 +77,10 @@ type LoginSectionKey =
 export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
   lang,
   isAdmin,
+  currentUid,
   currentEmail,
   currentMember,
+  avatars = {},
   apartments,
   requests,
   members,
@@ -111,6 +124,202 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
   const [showMyNewPw, setShowMyNewPw] = useState(false);
   const [myPwMsg, setMyPwMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [savingMyPw, setSavingMyPw] = useState(false);
+
+  // Profile avatar upload/picker state
+  const avatarFileInputRef = useRef<HTMLInputElement>(null);
+  const [savingAvatar, setSavingAvatar] = useState(false);
+  const [avatarFeedback, setAvatarFeedback] = useState<string | null>(null);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+
+  const myAvatar = avatars[currentUid];
+  const myDisplayName = isAdmin
+    ? de
+      ? 'Admin'
+      : 'Yönetici'
+    : currentMember?.displayName || currentEmail;
+
+  const getAvatarInitials = (name: string) => {
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  };
+
+  const handleAvatarFileSelected = async (file: File | undefined) => {
+    if (!file || !currentUid) return;
+    setSavingAvatar(true);
+    setAvatarFeedback(null);
+    try {
+      await saveMemberAvatarPhoto(currentUid, file);
+      setShowEmojiPicker(false);
+      setAvatarFeedback(de ? 'Profilbild gespeichert.' : 'Profil fotoğrafı kaydedildi.');
+      setTimeout(() => setAvatarFeedback(null), 2500);
+    } catch (err) {
+      setAvatarFeedback(
+        err instanceof Error
+          ? err.message
+          : de
+            ? 'Foto konnte nicht gespeichert werden.'
+            : 'Fotoğraf kaydedilemedi.'
+      );
+    } finally {
+      setSavingAvatar(false);
+    }
+  };
+
+  const handlePickAvatarEmoji = async (emoji: string) => {
+    if (!currentUid) return;
+    setSavingAvatar(true);
+    setAvatarFeedback(null);
+    try {
+      await saveMemberAvatarEmoji(currentUid, emoji);
+      setShowEmojiPicker(false);
+      setAvatarFeedback(de ? 'Avatar gespeichert.' : 'Avatar kaydedildi.');
+      setTimeout(() => setAvatarFeedback(null), 2500);
+    } catch (err) {
+      setAvatarFeedback(
+        err instanceof Error
+          ? err.message
+          : de
+            ? 'Avatar konnte nicht gespeichert werden.'
+            : 'Avatar kaydedilemedi.'
+      );
+    } finally {
+      setSavingAvatar(false);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (!currentUid) return;
+    setSavingAvatar(true);
+    setAvatarFeedback(null);
+    try {
+      await deleteMemberAvatar(currentUid);
+      setAvatarFeedback(de ? 'Profilbild entfernt.' : 'Profil fotoğrafı kaldırıldı.');
+      setTimeout(() => setAvatarFeedback(null), 2500);
+    } finally {
+      setSavingAvatar(false);
+    }
+  };
+
+  const renderAvatarCircle = (uid: string, label: string, sizeClass = 'w-8 h-8 text-xs') => {
+    const av = avatars[uid];
+    if (av?.avatarDataUrl) {
+      return (
+        <img
+          src={av.avatarDataUrl}
+          alt={label}
+          className={`${sizeClass} rounded-full object-cover border border-slate-200 shrink-0`}
+        />
+      );
+    }
+    if (av?.presetEmoji) {
+      return (
+        <span
+          className={`${sizeClass} rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 leading-none ${
+            sizeClass.includes('w-14') ? 'text-2xl' : 'text-base'
+          }`}
+        >
+          {av.presetEmoji}
+        </span>
+      );
+    }
+    return (
+      <span
+        className={`${sizeClass} rounded-full bg-slate-800 text-white font-bold flex items-center justify-center shrink-0`}
+      >
+        {getAvatarInitials(label)}
+      </span>
+    );
+  };
+
+  const renderMyAvatarCard = () => (
+    <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
+      <input
+        ref={avatarFileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          void handleAvatarFileSelected(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          {renderAvatarCircle(currentUid, myDisplayName, 'w-14 h-14 text-base')}
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-slate-900">
+              {de ? 'Profilbild / Avatar' : 'Profil Fotoğrafı / Avatar'}
+            </h2>
+            <p className="text-xs text-slate-500 truncate">
+              {de
+                ? 'Sichtbar im Info-Chat, in der Mitgliederliste und oben im Profil.'
+                : 'Info sohbetinde, üye listesinde ve üst başlıkta görünür.'}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={savingAvatar}
+            onClick={() => avatarFileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-50"
+          >
+            {savingAvatar ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Camera className="w-3.5 h-3.5" />
+            )}
+            {de ? 'Foto hochladen' : 'Fotoğraf Yükle'}
+          </button>
+          <button
+            type="button"
+            disabled={savingAvatar}
+            onClick={() => setShowEmojiPicker((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50"
+          >
+            {de ? 'Avatar wählen' : 'Avatar Seç'}
+          </button>
+          {(myAvatar?.avatarDataUrl || myAvatar?.presetEmoji) && (
+            <button
+              type="button"
+              disabled={savingAvatar}
+              onClick={() => void handleRemoveAvatar()}
+              className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200"
+              title={de ? 'Entfernen' : 'Kaldır'}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {showEmojiPicker && (
+        <div className="pt-2 border-t border-slate-100 grid grid-cols-6 sm:grid-cols-10 gap-1.5">
+          {PRESET_AVATAR_EMOJIS.map((emoji) => (
+            <button
+              key={emoji}
+              type="button"
+              disabled={savingAvatar}
+              onClick={() => void handlePickAvatarEmoji(emoji)}
+              className={`h-9 rounded-lg border text-lg flex items-center justify-center transition-colors ${
+                myAvatar?.presetEmoji === emoji
+                  ? 'border-emerald-500 bg-emerald-50'
+                  : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+              }`}
+            >
+              {emoji}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {avatarFeedback && (
+        <div className="text-xs font-medium text-emerald-700">{avatarFeedback}</div>
+      )}
+    </section>
+  );
 
   // Color palette state
   const [activePaletteSection, setActivePaletteSection] =
@@ -342,6 +551,8 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
           </div>
         </div>
 
+        {renderMyAvatarCard()}
+
         <section
           className="bg-white border border-slate-200 rounded-xl overflow-hidden"
           style={getBorderStyle('loginSecurity')}
@@ -562,6 +773,9 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
           </button>
         </div>
       )}
+
+      {/* Admin Own Profile Photo / Avatar */}
+      {renderMyAvatarCard()}
 
       {/* Admin Password Configuration */}
       <section
@@ -884,11 +1098,14 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
                   className="p-4 space-y-2.5"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-slate-900 truncate">
-                        {m.displayName}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {renderAvatarCircle(m.uid, m.displayName, 'w-9 h-9 text-xs')}
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-slate-900 truncate">
+                          {m.displayName}
+                        </div>
+                        <div className="text-xs text-slate-500 truncate">{m.email}</div>
                       </div>
-                      <div className="text-xs text-slate-500 truncate">{m.email}</div>
                     </div>
                     <span
                       className={`text-[11px] font-semibold shrink-0 ${
@@ -1105,7 +1322,10 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
                       style={getStyle(`login:member:${m.uid}`)}
                     >
                       <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
-                        {m.displayName}
+                        <div className="flex items-center gap-2.5">
+                          {renderAvatarCircle(m.uid, m.displayName, 'w-8 h-8 text-[11px]')}
+                          <span>{m.displayName}</span>
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-slate-600 text-xs whitespace-nowrap">
                         {m.email}

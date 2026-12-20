@@ -57,6 +57,7 @@ interface WasteCalendarPageProps {
   onUndo: () => void;
   availableYears: number[];
   onAddYear: (newYear: number) => Promise<void>;
+  onDeleteYear?: (year: number) => Promise<void>;
   building: BuildingConfig;
   selectedYear: number;
   selectedMonth: number; // 1..12
@@ -101,6 +102,7 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
   onUndo,
   availableYears,
   onAddYear,
+  onDeleteYear,
   building,
   selectedYear,
   selectedMonth,
@@ -149,6 +151,8 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
   const [newYearInput, setNewYearInput] = useState(
     String((availableYears[availableYears.length - 1] || 2027) + 1)
   );
+  const [confirmDeleteYear, setConfirmDeleteYear] = useState<number | null>(null);
+  const [deletingYear, setDeletingYear] = useState(false);
   const [savingCal, setSavingCal] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
 
@@ -962,6 +966,30 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
                   >
                     <Plus className="w-3.5 h-3.5" />
                   </button>
+                  {onDeleteYear && availableYears.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteYear((prev) =>
+                          prev === selectedYear ? null : selectedYear
+                        );
+                      }}
+                      title={
+                        isDe
+                          ? `Jahr ${selectedYear} löschen`
+                          : `${selectedYear} yılını sil`
+                      }
+                      aria-label={
+                        isDe
+                          ? `Jahr ${selectedYear} löschen`
+                          : `${selectedYear} yılını sil`
+                      }
+                      className="px-2 py-1.5 text-xs font-medium text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-md transition-colors shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -1097,6 +1125,42 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
             </button>
           </div>
         </div>
+
+        {isAdmin && confirmDeleteYear !== null && onDeleteYear && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900">
+            <span>
+              {isDe
+                ? `Jahr ${confirmDeleteYear} wirklich löschen? (Nebenkosten & Müllkalender für ${confirmDeleteYear} werden entfernt.)`
+                : `${confirmDeleteYear} yılı gerçekten silinsin mi? (${confirmDeleteYear} Nebenkosten ve Müll kayıtları kaldırılır.)`}
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={deletingYear}
+                onClick={async () => {
+                  const yr = confirmDeleteYear;
+                  setDeletingYear(true);
+                  try {
+                    await onDeleteYear(yr);
+                    setConfirmDeleteYear(null);
+                  } finally {
+                    setDeletingYear(false);
+                  }
+                }}
+                className="px-2.5 py-1 rounded bg-rose-600 text-white font-semibold hover:bg-rose-700 disabled:opacity-50"
+              >
+                {deletingYear ? '...' : isDe ? 'Löschen' : 'Sil'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteYear(null)}
+                className="px-2.5 py-1 rounded bg-white border border-rose-300 text-rose-800 font-medium hover:bg-rose-100"
+              >
+                {t.cancel}
+              </button>
+            </div>
+          </div>
+        )}
 
         {notificationNotice && (
           <div className="px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">

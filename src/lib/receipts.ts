@@ -6,6 +6,7 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import { db, OperationType, handleFirestoreError } from './firebase';
+import { createArchivEntryFromDataUrl } from './archiv';
 import type { ReceiptDoc } from '../types/app';
 
 const MAX_DIMENSION = 1280;
@@ -127,6 +128,22 @@ export async function uploadReceiptPhoto(params: {
       createdAt: serverTimestamp(),
     });
     receiptCache.set(receiptId, payload);
+
+    // Automatically mirror every captured Nebenkosten / Kasse photo into the numbered PDF Archiv
+    try {
+      await createArchivEntryFromDataUrl({
+        source: params.source,
+        refId: safeRefId,
+        receiptId,
+        label: safeLabel,
+        dataUrl,
+        mimeType,
+        userId: params.userId,
+      });
+    } catch (archErr) {
+      console.warn('Auto-archive skipped:', archErr);
+    }
+
     return receiptId;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `receipts/${receiptId}`);

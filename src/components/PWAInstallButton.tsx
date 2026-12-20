@@ -6,11 +6,17 @@ import type { Lang } from '../lib/i18n';
 interface PWAInstallButtonProps {
   lang: Lang;
   variant?: 'header' | 'card';
+  customStyle?: React.CSSProperties;
+  onPaletteClick?: () => boolean;
+  paletteHighlight?: boolean;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   lang,
   variant = 'header',
+  customStyle,
+  onPaletteClick,
+  paletteHighlight = false,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
@@ -38,10 +44,16 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     return (
       <button
         type="button"
-        onClick={install}
+        onClick={() => {
+          if (onPaletteClick?.()) return;
+          void install();
+        }}
+        style={customStyle}
         title={de ? 'App auf Smartphone installieren' : 'Uygulamayı telefona yükle'}
         aria-label={de ? 'App installieren' : 'Uygulamayı yükle'}
-        className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap shrink-0"
+        className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap shrink-0 border border-transparent ${
+          paletteHighlight ? 'ring-1 ring-dashed ring-amber-500' : ''
+        }`}
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
         <span className="hidden sm:inline">
@@ -56,13 +68,19 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <>
         <button
           type="button"
-          onClick={() => setShowIOSGuide(true)}
+          onClick={() => {
+            if (variant === 'header' && onPaletteClick?.()) return;
+            setShowIOSGuide(true);
+          }}
+          style={variant === 'header' ? customStyle : undefined}
           title={de ? 'Auf iPhone/iPad installieren' : 'iPhone/iPad’e yükle'}
           aria-label={de ? 'App installieren' : 'Uygulamayı yükle'}
           className={
             variant === 'card'
               ? 'w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors'
-              : 'inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0'
+              : `inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0 ${
+                  paletteHighlight ? 'ring-1 ring-dashed ring-amber-500' : ''
+                }`
           }
         >
           <Download className="w-3.5 h-3.5 shrink-0" />

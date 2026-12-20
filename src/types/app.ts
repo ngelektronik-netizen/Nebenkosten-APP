@@ -24,6 +24,7 @@ export interface BuildingConfig {
   activeYear: number;
   apartments: Apartment[];
   providers: UtilityProvider[];
+  deletedYears?: number[];
   cellStyles?: Record<string, CellStyleOverride>;
 }
 
@@ -184,6 +185,33 @@ export interface ReceiptDoc {
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   createdAt?: unknown;
   createdBy: string;
+}
+
+export type ArchivSource = 'nebenkosten' | 'kasse' | 'archiv';
+
+export interface ArchivDoc {
+  id: string;
+  archiveNumber: string; // e.g. ARCH-2026-0001
+  seq: number;
+  year: number;
+  source: ArchivSource;
+  refId: string;
+  receiptId?: string;
+  label: string;
+  date: string; // YYYY-MM-DD
+  imageDataUrl: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  fileName: string;
+  createdAt?: { seconds?: number; toDate?: () => Date } | null;
+  createdBy: string;
+}
+
+export interface MemberAvatar {
+  uid: string;
+  avatarDataUrl?: string;
+  mimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
+  presetEmoji?: string;
+  updatedAt?: unknown;
 }
 
 export interface InfoMessage {

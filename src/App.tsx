@@ -6,6 +6,7 @@ import {
   Clock,
   Eye,
   EyeOff,
+  FolderArchive,
   History,
   KeyRound,
   LogIn,
@@ -62,11 +63,13 @@ import {
 import { generateBurscheidScheduleEvents, getWasteTypeLabel } from './lib/nrwCalendar';
 import type {
   AccessRequest,
+  ArchivDoc,
   BuildingConfig,
   CellStyleOverride,
   InfoMessage,
   KasseEntry,
   KasseEntryType,
+  MemberAvatar,
   MemberPasscodeRecord,
   MemberRecord,
   NebenkostenYearData,
@@ -79,6 +82,7 @@ import type {
 import { NebenkostenPage } from './components/NebenkostenPage';
 import { WasteCalendarPage } from './components/WasteCalendarPage';
 import { KassePage } from './components/KassePage';
+import { ArchivPage } from './components/ArchivPage';
 import { InfoChatPage } from './components/InfoChatPage';
 import { MembersAdminPage } from './components/MembersAdminPage';
 import { ColorPopover } from './components/ColorPopover';
@@ -90,7 +94,40 @@ import { getCanonicalAppUrl } from './lib/appUrl';
 import { type Lang, useT } from './lib/i18n';
 import { deleteReceiptPhoto } from './lib/receipts';
 
-type ActiveTab = 'nebenkosten' | 'waste' | 'kasse' | 'info' | 'members';
+type ActiveTab = 'nebenkosten' | 'waste' | 'kasse' | 'archiv' | 'info' | 'members';
+
+const DEFAULT_YEARS = [2024, 2025, 2026, 2027];
+
+function isUnlockFlagSet(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === '1' || sessionStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setUnlockFlag(key: string, remember: boolean): void {
+  try {
+    if (remember) {
+      localStorage.setItem(key, '1');
+      sessionStorage.removeItem(key);
+    } else {
+      sessionStorage.setItem(key, '1');
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors in restricted webviews
+  }
+}
+
+function clearUnlockFlag(key: string): void {
+  try {
+    localStorage.removeItem(key);
+    sessionStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
 
 interface UndoSnapshot {
   year: number;
@@ -123,6 +160,7 @@ export default function App() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminSettings, setAdminSettings] = useState<AdminSettingsDoc | null>(null);
   const [adminUnlocked, setAdminUnlocked] = useState(false);
+  const [rememberAdmin, setRememberAdmin] = useState(true);
   const [adminUnlockInput, setAdminUnlockInput] = useState('');
   const [adminUnlockError, setAdminUnlockError] = useState<string | null>(null);
   const [showAdminUnlockPw, setShowAdminUnlockPw] = useState(false);
@@ -135,6 +173,7 @@ export default function App() {
   const [myRequest, setMyRequest] = useState<AccessRequest | null>(null);
   const [myPasscodeRecord, setMyPasscodeRecord] = useState<MemberPasscodeRecord | null>(null);
   const [memberUnlocked, setMemberUnlocked] = useState(true);
+  const [rememberMember, setRememberMember] = useState(true);
   const [memberUnlockInput, setMemberUnlockInput] = useState('');
   const [memberUnlockError, setMemberUnlockError] = useState<string | null>(null);
   const [showMemberUnlockPw, setShowMemberUnlockPw] = useState(false);
@@ -171,6 +210,21 @@ export default function App() {
     time: string;
     error?: string;
   } | null>(null);
+  const [githubStatus, setGithubStatus] = useState<{
+    checkedAt: string;
+    hasLocalGit: boolean;
+    remoteConfigured: boolean;
+    repo: string | null;
+    branch: string | null;
+    localCommit: string | null;
+    remoteCommit: string | null;
+    dirtyCount: number;
+    state: 'synced' | 'local_changes' | 'out_of_sync' | 'remote_ok' | 'not_configured' | 'error';
+    message: string;
+  } | null>(null);
+  const [autoSyncToast, setAutoSyncToast] = useState<string | null>(null);
+  const autoSyncTimerRef = useRef<number | null>(null);
+  const autoSyncToastTimerRef = useRef<number | null>(null);
 
   // Waste pickup push notifications & targeted family alert state
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
@@ -215,6 +269,8 @@ export default function App() {
   );
   const [wasteEvents, setWasteEvents] = useState<WasteEvent[]>([]);
   const [kasseEntries, setKasseEntries] = useState<KasseEntry[]>([]);
+  const [archivDocs, setArchivDocs] = useState<ArchivDoc[]>([]);
+  const [memberAvatars, setMemberAvatars] = useState<Record<string, MemberAvatar>>({});
   const [infoMessages, setInfoMessages] = useState<InfoMessage[]>([]);
   const [kasseToast, setKasseToast] = useState<string | null>(null);
   const infoInitialLoadedRef = useRef(false);
@@ -323,6 +379,16 @@ export default function App() {
     }
   };
 
+  const handleSignOut = async () => {
+    if (user?.uid) {
+      clearUnlockFlag(`admin_unlocked_${user.uid}`);
+      clearUnlockFlag(`member_unlocked_${user.uid}`);
+    }
+    setAdminUnlocked(false);
+    setMemberUnlocked(true);
+    await signOut(auth);
+  };
+
   // 1. Auth Listener + Redirect Result
   useEffect(() => {
     getRedirectResult(auth).catch((err) => {
@@ -384,8 +450,7 @@ export default function App() {
             if (settingsSnap.exists()) {
               const sData = settingsSnap.data() as AdminSettingsDoc;
               setAdminSettings(sData);
-              const unlockedBefore =
-                sessionStorage.getItem(`admin_unlocked_${user.uid}`) === '1';
+              const unlockedBefore = isUnlockFlagSet(`admin_unlocked_${user.uid}`);
               setAdminUnlocked(!sData.enabled || unlockedBefore);
               setShowFirstAdminPwPrompt(false);
             } else {
@@ -520,8 +585,7 @@ export default function App() {
         if (snap.exists()) {
           const data = snap.data() as MemberPasscodeRecord;
           setMyPasscodeRecord(data);
-          const unlockedBefore =
-            sessionStorage.getItem(`member_unlocked_${user.uid}`) === '1';
+          const unlockedBefore = isUnlockFlagSet(`member_unlocked_${user.uid}`);
           setMemberUnlocked(unlockedBefore);
         } else {
           setMyPasscodeRecord(null);
@@ -541,12 +605,12 @@ export default function App() {
     if (isAdmin || !isApprovedMember || !myPasscodeRecord || memberUnlocked || !user) return;
     if (memberUnlockInput.length < 4) return;
     if (memberUnlockInput === myPasscodeRecord.passcode) {
-      sessionStorage.setItem(`member_unlocked_${user.uid}`, '1');
+      setUnlockFlag(`member_unlocked_${user.uid}`, rememberMember);
       setMemberUnlocked(true);
       setMemberUnlockInput('');
       setMemberUnlockError(null);
     }
-  }, [memberUnlockInput, myPasscodeRecord, isAdmin, isApprovedMember, memberUnlocked, user]);
+  }, [memberUnlockInput, myPasscodeRecord, isAdmin, isApprovedMember, memberUnlocked, user, rememberMember]);
 
   // 4. Load Building Config
   useEffect(() => {
@@ -580,24 +644,31 @@ export default function App() {
     return unsub;
   }, [authReady, user, hasAppAccess, isAdmin]);
 
-  // 4b. Discover all persisted years in Firestore
+  // 4b. Discover all persisted years in Firestore (respecting building.deletedYears)
   useEffect(() => {
     if (!authReady || !user || !hasAppAccess) return;
     let cancelled = false;
+    const deletedSet = new Set<number>(building.deletedYears || []);
     const loadYears = async () => {
       try {
         const snap = await getDocs(
           query(collection(db, 'nebenkostenYears'), limit(30))
         );
         if (cancelled) return;
-        const set = new Set<number>([2024, 2025, 2026, 2027]);
+        const set = new Set<number>(
+          DEFAULT_YEARS.filter((yr) => !deletedSet.has(yr))
+        );
         snap.docs.forEach((d) => {
           const num = parseInt(d.id, 10);
-          if (Number.isFinite(num) && num >= 2020 && num <= 2100) {
+          if (Number.isFinite(num) && num >= 2020 && num <= 2100 && !deletedSet.has(num)) {
             set.add(num);
           }
         });
-        setAvailableYears(Array.from(set).sort((a, b) => a - b));
+        const sorted = Array.from(set).sort((a, b) => a - b);
+        if (sorted.length > 0) {
+          setAvailableYears(sorted);
+          setSelectedYear((cur) => (sorted.includes(cur) ? cur : sorted[sorted.length - 1]));
+        }
       } catch {
         // non-fatal, keep defaults
       }
@@ -606,7 +677,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, user, hasAppAccess]);
+  }, [authReady, user, hasAppAccess, building.deletedYears]);
 
   // 5. Load Nebenkosten Year Data
   useEffect(() => {
@@ -823,6 +894,61 @@ export default function App() {
       (err) => {
         try {
           handleFirestoreError(err, OperationType.LIST, 'kasseEntries');
+        } catch {
+          // logged by handleFirestoreError
+        }
+      }
+    );
+    return unsub;
+  }, [authReady, user, hasAppAccess]);
+
+  // 6b-2. Load Archiv PDF Docs (real-time)
+  useEffect(() => {
+    if (!authReady || !user || !hasAppAccess) {
+      setArchivDocs([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'archivDocs'),
+      orderBy('seq', 'desc'),
+      limit(200)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setArchivDocs(snap.docs.map((d) => d.data() as ArchivDoc));
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'archivDocs');
+        } catch {
+          // logged by handleFirestoreError
+        }
+      }
+    );
+    return unsub;
+  }, [authReady, user, hasAppAccess]);
+
+  // 6b-3. Load Member Profile Avatars (real-time)
+  useEffect(() => {
+    if (!authReady || !user || !hasAppAccess) {
+      setMemberAvatars({});
+      return;
+    }
+    const q = query(collection(db, 'memberAvatars'), limit(100));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const map: Record<string, MemberAvatar> = {};
+        snap.docs.forEach((d) => {
+          const data = d.data() as MemberAvatar;
+          map[data.uid || d.id] = data;
+        });
+        setMemberAvatars(map);
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'memberAvatars');
         } catch {
           // logged by handleFirestoreError
         }
@@ -1079,18 +1205,63 @@ export default function App() {
     }
   };
 
-  const handleSyncNow = async () => {
+  const checkGithubSyncStatus = async () => {
+    try {
+      const res = await fetch('/api/github-sync-status', { cache: 'no-store' });
+      if (!res.ok) {
+        setGithubStatus({
+          checkedAt: new Date().toISOString(),
+          hasLocalGit: false,
+          remoteConfigured: false,
+          repo: null,
+          branch: null,
+          localCommit: null,
+          remoteCommit: null,
+          dirtyCount: 0,
+          state: 'error',
+          message: `HTTP ${res.status}`,
+        });
+        return null;
+      }
+      const data = await res.json();
+      setGithubStatus(data);
+      return data;
+    } catch (err) {
+      const fallback = {
+        checkedAt: new Date().toISOString(),
+        hasLocalGit: false,
+        remoteConfigured: false,
+        repo: null,
+        branch: null,
+        localCommit: null,
+        remoteCommit: null,
+        dirtyCount: 0,
+        state: 'error' as const,
+        message: err instanceof Error ? err.message : 'GitHub Check fehlgeschlagen',
+      };
+      setGithubStatus(fallback);
+      return fallback;
+    }
+  };
+
+  const handleSyncNow = async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
     if (syncing || !user || !hasAppAccess) return;
     setSyncing(true);
-    setSyncPanelOpen(true);
-    setSyncResult(null);
+    if (!silent) {
+      setSyncPanelOpen(true);
+      setSyncResult(null);
+    }
     const yearKey = String(selectedYear);
     const prevKey = String(selectedYear - 1);
     try {
-      // Flush queued local writes to Firestore first (bounded timeout for flaky mobile networks)
-      await Promise.race([
-        waitForPendingWrites(db),
-        new Promise((resolve) => setTimeout(resolve, 2500)),
+      // Flush queued local writes to Firestore AND check GitHub sync status in parallel
+      const [ghCheck] = await Promise.all([
+        checkGithubSyncStatus(),
+        Promise.race([
+          waitForPendingWrites(db),
+          new Promise((resolve) => setTimeout(resolve, 2500)),
+        ]),
       ]);
 
       const [
@@ -1100,6 +1271,8 @@ export default function App() {
         prevSnap,
         calSnap,
         kasseSnap,
+        archivSnap,
+        avatarSnap,
         infoSnap,
       ] = await Promise.all([
         getDoc(doc(db, 'buildingConfig', 'main')),
@@ -1108,6 +1281,8 @@ export default function App() {
         getDoc(doc(db, 'nebenkostenYears', prevKey)),
         getDoc(doc(db, 'wasteCalendarYears', yearKey)),
         getDocs(query(collection(db, 'kasseEntries'), limit(500))),
+        getDocs(query(collection(db, 'archivDocs'), orderBy('seq', 'desc'), limit(200))),
+        getDocs(query(collection(db, 'memberAvatars'), limit(100))),
         getDocs(
           query(
             collection(db, 'infoMessages'),
@@ -1118,18 +1293,25 @@ export default function App() {
         loadWasteMonths(yearKey),
       ]);
 
+      let nextDeletedYears: number[] = building.deletedYears || [];
       if (bSnap.exists()) {
-        setBuilding(bSnap.data() as BuildingConfig);
+        const bData = bSnap.data() as BuildingConfig;
+        setBuilding(bData);
+        nextDeletedYears = bData.deletedYears || [];
       }
 
-      const yearSet = new Set<number>([2024, 2025, 2026, 2027]);
+      const deletedSet = new Set<number>(nextDeletedYears);
+      const yearSet = new Set<number>(DEFAULT_YEARS.filter((yr) => !deletedSet.has(yr)));
       yearsSnap.docs.forEach((d) => {
         const num = parseInt(d.id, 10);
-        if (Number.isFinite(num) && num >= 2020 && num <= 2100) {
+        if (Number.isFinite(num) && num >= 2020 && num <= 2100 && !deletedSet.has(num)) {
           yearSet.add(num);
         }
       });
-      setAvailableYears(Array.from(yearSet).sort((a, b) => a - b));
+      const sortedYears = Array.from(yearSet).sort((a, b) => a - b);
+      if (sortedYears.length > 0) {
+        setAvailableYears(sortedYears);
+      }
 
       if (nkSnap.exists()) {
         setYearData(nkSnap.data() as NebenkostenYearData);
@@ -1150,6 +1332,13 @@ export default function App() {
       }
 
       setKasseEntries(kasseSnap.docs.map((d) => d.data() as KasseEntry));
+      setArchivDocs(archivSnap.docs.map((d) => d.data() as ArchivDoc));
+      const avMap: Record<string, MemberAvatar> = {};
+      avatarSnap.docs.forEach((d) => {
+        const av = d.data() as MemberAvatar;
+        avMap[av.uid || d.id] = av;
+      });
+      setMemberAvatars(avMap);
       setInfoMessages(infoSnap.docs.map((d) => d.data() as InfoMessage));
 
       if (isAdmin) {
@@ -1175,7 +1364,7 @@ export default function App() {
             const regs = await navigator.serviceWorker.getRegistrations();
             await Promise.all(regs.map((r) => r.update()));
           }
-          if ('caches' in window) {
+          if (!silent && 'caches' in window) {
             const keys = await caches.keys();
             await Promise.all(keys.map((k) => caches.delete(k)));
           }
@@ -1189,6 +1378,31 @@ export default function App() {
         { hour: '2-digit', minute: '2-digit', second: '2-digit' }
       );
       setSyncResult({ ok: true, time: nowStr });
+      if (silent) {
+        const ghLabel =
+          ghCheck?.state === 'synced'
+            ? lang === 'de'
+              ? 'GitHub synchron'
+              : 'GitHub senkron'
+            : ghCheck?.state === 'local_changes' || ghCheck?.state === 'out_of_sync'
+              ? lang === 'de'
+                ? 'GitHub offen'
+                : 'GitHub bekliyor'
+              : lang === 'de'
+                ? 'GitHub geprüft'
+                : 'GitHub kontrol edildi';
+        setAutoSyncToast(
+          lang === 'de'
+            ? `Synchronisiert (${nowStr}) · ${ghLabel}`
+            : `Senkronize edildi (${nowStr}) · ${ghLabel}`
+        );
+        if (autoSyncToastTimerRef.current) {
+          window.clearTimeout(autoSyncToastTimerRef.current);
+        }
+        autoSyncToastTimerRef.current = window.setTimeout(() => {
+          setAutoSyncToast(null);
+        }, 3500);
+      }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : String(err);
@@ -1200,6 +1414,21 @@ export default function App() {
     } finally {
       setSyncing(false);
     }
+  };
+
+  const scheduleAutoSync = (immediate = false) => {
+    if (autoSyncTimerRef.current) {
+      window.clearTimeout(autoSyncTimerRef.current);
+      autoSyncTimerRef.current = null;
+    }
+    if (immediate) {
+      void handleSyncNow({ silent: true });
+      return;
+    }
+    autoSyncTimerRef.current = window.setTimeout(() => {
+      autoSyncTimerRef.current = null;
+      void handleSyncNow({ silent: true });
+    }, 800);
   };
 
   const handleForceReloadApp = async () => {
@@ -1608,6 +1837,7 @@ export default function App() {
           apartments: snapB.apartments,
           providers: snapB.providers,
           cellStyles: snapB.cellStyles || {},
+          deletedYears: snapB.deletedYears || [],
           updatedAt: serverTimestamp(),
           updatedBy: user.uid,
         });
@@ -1621,6 +1851,7 @@ export default function App() {
       }
 
       await loadRevisions();
+      scheduleAutoSync(true);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `revisions/restore/${rev.id}`);
     } finally {
@@ -1658,6 +1889,7 @@ export default function App() {
       compactKasseSnapshot(kasseEntries),
       true
     );
+    scheduleAutoSync(true);
   };
 
   const handleAddKasseEntry = async (entry: {
@@ -1702,6 +1934,7 @@ export default function App() {
         date: entry.date,
         note: cleanNote,
       });
+      scheduleAutoSync(true);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `kasseEntries/${id}`);
     }
@@ -1763,6 +1996,7 @@ export default function App() {
         date: updates.date,
         note: cleanNote,
       });
+      scheduleAutoSync(true);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `kasseEntries/${entry.id}`);
     }
@@ -1791,6 +2025,7 @@ export default function App() {
           note: existing.note,
         });
       }
+      scheduleAutoSync(true);
       if (existing?.receiptId) {
         try {
           await deleteReceiptPhoto(existing.receiptId);
@@ -1831,6 +2066,7 @@ export default function App() {
         apartments: next.apartments,
         providers: next.providers,
         cellStyles: next.cellStyles || {},
+        deletedYears: next.deletedYears || [],
         updatedAt: serverTimestamp(),
         updatedBy: user.uid,
       });
@@ -1842,6 +2078,7 @@ export default function App() {
           : 'Bina / Sağlayıcılar / Genel renkler kaydedildi',
         { building: next }
       );
+      scheduleAutoSync();
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'buildingConfig/main');
     }
@@ -1886,6 +2123,7 @@ export default function App() {
             : 'Blanko (Şablon) güncellendi',
           { yearData: normalizedBlanko }
         );
+        scheduleAutoSync();
       } catch (err) {
         handleFirestoreError(
           err,
@@ -1922,6 +2160,7 @@ export default function App() {
           : `Yan Giderler ${yearKey} kaydedildi (${next.monthlyItems.length} A. / ${next.quarterlyItems.length} 3A. / ${next.settlementItems.length} G.)`,
         { yearData: next }
       );
+      scheduleAutoSync();
     } catch (err) {
       handleFirestoreError(
         err,
@@ -1962,6 +2201,7 @@ export default function App() {
           : `Çöp & Kış Takvimi ${yearKey} kaydedildi`,
         { calendarData: normalized, events: wasteEvents }
       );
+      scheduleAutoSync();
     } catch (err) {
       handleFirestoreError(
         err,
@@ -2009,6 +2249,7 @@ export default function App() {
           : `Çöp tarihleri ${yearKey} güncellendi (${nextEvents.length} tarih)`,
         { calendarData, events: nextEvents }
       );
+      scheduleAutoSync();
     } catch (err) {
       handleFirestoreError(
         err,
@@ -2040,6 +2281,7 @@ export default function App() {
         apartments: snap.building.apartments,
         providers: snap.building.providers,
         cellStyles: snap.building.cellStyles || {},
+        deletedYears: snap.building.deletedYears || [],
         updatedAt: serverTimestamp(),
         updatedBy: user.uid,
       });
@@ -2089,6 +2331,10 @@ export default function App() {
 
   const handleAddYear = async (newYear: number) => {
     if (!user || !isAdmin) return;
+    if ((building.deletedYears || []).includes(newYear)) {
+      const nextDeleted = (building.deletedYears || []).filter((y) => y !== newYear);
+      await handleSaveBuilding({ ...building, deletedYears: nextDeleted });
+    }
     if (!availableYears.includes(newYear)) {
       setAvailableYears((prev) =>
         Array.from(new Set([...prev, newYear])).sort((a, b) => a - b)
@@ -2171,6 +2417,57 @@ export default function App() {
 
     setEditingBlanko(false);
     setSelectedYear(newYear);
+  };
+
+  const handleDeleteYear = async (targetYear: number) => {
+    if (!user || !isAdmin) return;
+    const remaining = availableYears.filter((y) => y !== targetYear);
+    if (remaining.length === 0) return;
+
+    const yearKey = String(targetYear);
+    try {
+      await recordRevision(
+        'nebenkosten',
+        yearKey,
+        lang === 'de'
+          ? `Jahr ${targetYear} gelöscht (Sicherung vorher)`
+          : `${targetYear} yılı silindi (önceki yedek)`,
+        { yearData },
+        true
+      );
+    } catch {
+      // non-fatal backup error
+    }
+
+    try {
+      await deleteDoc(doc(db, 'nebenkostenYears', yearKey));
+    } catch {
+      // doc might not exist yet
+    }
+
+    try {
+      const batch = writeBatch(db);
+      for (let m = 1; m <= 12; m++) {
+        const mKey = String(m).padStart(2, '0');
+        batch.delete(doc(db, 'wasteCalendarYears', yearKey, 'months', mKey));
+      }
+      batch.delete(doc(db, 'wasteCalendarYears', yearKey));
+      await batch.commit();
+    } catch {
+      // waste docs might not exist yet
+    }
+
+    const nextDeleted = Array.from(
+      new Set([...(building.deletedYears || []), targetYear])
+    ).sort((a, b) => a - b);
+    await handleSaveBuilding({ ...building, deletedYears: nextDeleted });
+
+    setAvailableYears(remaining);
+    if (selectedYear === targetYear) {
+      const nearest = remaining[remaining.length - 1];
+      setSelectedYear(nearest);
+    }
+    scheduleAutoSync(true);
   };
 
   const handleOpenBlanko = async () => {
@@ -2409,7 +2706,7 @@ export default function App() {
       setAdminSettings(payload);
       setAdminUnlocked(true);
       setShowFirstAdminPwPrompt(false);
-      sessionStorage.setItem(`admin_unlocked_${user.uid}`, '1');
+      setUnlockFlag(`admin_unlocked_${user.uid}`, rememberAdmin);
     } catch (err) {
       handleFirestoreError(
         err,
@@ -2425,7 +2722,7 @@ export default function App() {
       await deleteDoc(doc(db, 'adminSettings', user.uid));
       setAdminSettings(null);
       setAdminUnlocked(true);
-      sessionStorage.removeItem(`admin_unlocked_${user.uid}`);
+      clearUnlockFlag(`admin_unlocked_${user.uid}`);
     } catch (err) {
       handleFirestoreError(
         err,
@@ -2444,7 +2741,7 @@ export default function App() {
       const hash = await hashPassword(adminUnlockInput, adminSettings.salt);
       if (cancelled) return;
       if (hash === adminSettings.passwordHash) {
-        sessionStorage.setItem(`admin_unlocked_${user.uid}`, '1');
+        setUnlockFlag(`admin_unlocked_${user.uid}`, rememberAdmin);
         setAdminUnlocked(true);
         setAdminUnlockInput('');
         setAdminUnlockError(null);
@@ -2454,7 +2751,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [adminUnlockInput, adminSettings, isAdmin, adminUnlocked, user]);
+  }, [adminUnlockInput, adminSettings, isAdmin, adminUnlocked, user, rememberAdmin]);
 
   const handleUnlockAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2462,11 +2759,15 @@ export default function App() {
     setAdminUnlockError(null);
     const hash = await hashPassword(adminUnlockInput, adminSettings.salt);
     if (hash === adminSettings.passwordHash) {
-      sessionStorage.setItem(`admin_unlocked_${user.uid}`, '1');
+      setUnlockFlag(`admin_unlocked_${user.uid}`, rememberAdmin);
       setAdminUnlocked(true);
       setAdminUnlockInput('');
     } else {
-      setAdminUnlockError('Admin parolası hatalı. Lütfen tekrar deneyin.');
+      setAdminUnlockError(
+        lang === 'de'
+          ? 'Falsches Admin-Passwort. Bitte erneut versuchen.'
+          : 'Admin parolası hatalı. Lütfen tekrar deneyin.'
+      );
     }
   };
 
@@ -2519,7 +2820,7 @@ export default function App() {
     if (!user || !myPasscodeRecord) return;
     setMemberUnlockError(null);
     if (memberUnlockInput === myPasscodeRecord.passcode) {
-      sessionStorage.setItem(`member_unlocked_${user.uid}`, '1');
+      setUnlockFlag(`member_unlocked_${user.uid}`, rememberMember);
       setMemberUnlocked(true);
       setMemberUnlockInput('');
     } else {
@@ -2555,7 +2856,7 @@ export default function App() {
     setSavingForgotPw(true);
     try {
       await handleSaveMemberPasscode(user.uid, clean, 'member');
-      sessionStorage.setItem(`member_unlocked_${user.uid}`, '1');
+      setUnlockFlag(`member_unlocked_${user.uid}`, rememberMember);
       setMemberUnlocked(true);
       setShowForgotPwForm(false);
       setForgotNewPw('');
@@ -2775,20 +3076,33 @@ export default function App() {
                 )}
               </button>
             </div>
+            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberAdmin}
+                onChange={(e) => setRememberAdmin(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+              />
+              <span>
+                {lang === 'de'
+                  ? 'Angemeldet bleiben (bis zur Abmeldung)'
+                  : 'Beni hatırla (çıkış yapana kadar açık kalsın)'}
+              </span>
+            </label>
             <button
               type="submit"
               className="w-full px-4 py-2.5 text-sm font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800"
             >
-              Yönetim Panelini Aç
+              {lang === 'de' ? 'Admin-Bereich öffnen' : 'Yönetim Panelini Aç'}
             </button>
           </form>
 
           <button
             type="button"
-            onClick={() => signOut(auth)}
+            onClick={() => void handleSignOut()}
             className="w-full px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900"
           >
-            Çıkış Yap
+            {lang === 'de' ? 'Abmelden' : 'Çıkış Yap'}
           </button>
         </div>
       </div>
@@ -2864,6 +3178,20 @@ export default function App() {
                     )}
                   </button>
                 </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={rememberMember}
+                    onChange={(e) => setRememberMember(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>
+                    {de
+                      ? 'Angemeldet bleiben (bis zur Abmeldung)'
+                      : 'Beni hatırla (çıkış yapana kadar açık kalsın)'}
+                  </span>
+                </label>
 
                 <button
                   type="submit"
@@ -2954,7 +3282,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => signOut(auth)}
+            onClick={() => void handleSignOut()}
             className="w-full px-4 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-900"
           >
             {de ? 'Abmelden' : 'Çıkış Yap'}
@@ -2979,7 +3307,7 @@ export default function App() {
             <button
               type="button"
               onClick={async () => {
-                await signOut(auth);
+                await handleSignOut();
                 await handlePopupLogin();
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 rounded-lg hover:bg-slate-200 whitespace-nowrap shrink-0"
@@ -2988,7 +3316,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => signOut(auth)}
+              onClick={() => void handleSignOut()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -3137,11 +3465,50 @@ export default function App() {
 
           {/* Language switch + PWA install + sync + global palette (admin) + account action */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            <PWAInstallButton lang={lang} variant="header" />
-            <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+            <PWAInstallButton
+              lang={lang}
+              variant="header"
+              customStyle={getAppStyle('app:btn:install')}
+              paletteHighlight={globalPaletteOpen && isAdmin}
+              onPaletteClick={() => {
+                if (globalPaletteOpen && isAdmin) {
+                  setGlobalColorTarget({
+                    key: 'app:btn:install',
+                    label: lang === 'de' ? 'Installieren-Button' : 'Yükle Butonu',
+                  });
+                  return true;
+                }
+                return false;
+              }}
+            />
+            <div
+              onClick={(e) => {
+                if (globalPaletteOpen && isAdmin) {
+                  e.stopPropagation();
+                  setGlobalColorTarget({
+                    key: 'app:btn:lang',
+                    label: lang === 'de' ? 'Sprache-Button (TR/DE)' : 'Dil Butonu (TR/DE)',
+                  });
+                }
+              }}
+              style={getAppStyle('app:btn:lang')}
+              className={`inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 ${
+                globalPaletteOpen && isAdmin ? 'ring-1 ring-dashed ring-amber-500 cursor-pointer' : ''
+              }`}
+            >
               <button
                 type="button"
-                onClick={() => handleChangeLang('tr')}
+                onClick={(e) => {
+                  if (globalPaletteOpen && isAdmin) {
+                    e.stopPropagation();
+                    setGlobalColorTarget({
+                      key: 'app:btn:lang',
+                      label: lang === 'de' ? 'Sprache-Button (TR/DE)' : 'Dil Butonu (TR/DE)',
+                    });
+                    return;
+                  }
+                  handleChangeLang('tr');
+                }}
                 className={`px-2 py-0.5 sm:py-1 text-[11px] font-semibold rounded-md transition-colors ${
                   lang === 'tr'
                     ? 'bg-white text-slate-900 shadow-sm'
@@ -3152,7 +3519,17 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => handleChangeLang('de')}
+                onClick={(e) => {
+                  if (globalPaletteOpen && isAdmin) {
+                    e.stopPropagation();
+                    setGlobalColorTarget({
+                      key: 'app:btn:lang',
+                      label: lang === 'de' ? 'Sprache-Button (TR/DE)' : 'Dil Butonu (TR/DE)',
+                    });
+                    return;
+                  }
+                  handleChangeLang('de');
+                }}
                 className={`px-2 py-0.5 sm:py-1 text-[11px] font-semibold rounded-md transition-colors ${
                   lang === 'de'
                     ? 'bg-white text-slate-900 shadow-sm'
@@ -3165,23 +3542,44 @@ export default function App() {
             <div className="relative">
               <button
                 type="button"
-                onClick={handleSyncNow}
+                onClick={() => {
+                  if (globalPaletteOpen && isAdmin) {
+                    setGlobalColorTarget({
+                      key: 'app:btn:sync',
+                      label: lang === 'de' ? 'Aktualisieren-Button' : 'Güncelleme Butonu',
+                    });
+                    return;
+                  }
+                  void handleSyncNow({ silent: false });
+                }}
                 disabled={syncing}
+                style={getAppStyle('app:btn:sync')}
                 title={t.syncBtnLabel}
                 aria-label={t.syncBtnLabel}
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center border transition-colors ${
+                className={`relative w-7 h-7 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center border transition-colors ${
                   syncResult?.ok && syncPanelOpen
                     ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
                     : syncResult && !syncResult.ok && syncPanelOpen
                       ? 'bg-rose-50 border-rose-400 text-rose-700'
                       : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
-                } disabled:opacity-70`}
+                } ${globalPaletteOpen && isAdmin ? 'ring-1 ring-dashed ring-amber-500' : ''} disabled:opacity-70`}
               >
                 {syncResult?.ok && syncPanelOpen && !syncing ? (
                   <Check className="w-3.5 h-3.5" />
                 ) : (
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`}
+                  />
+                )}
+                {githubStatus && !syncing && (
+                  <span
+                    className={`absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border border-white ${
+                      githubStatus.state === 'synced' || githubStatus.state === 'remote_ok'
+                        ? 'bg-emerald-500'
+                        : githubStatus.state === 'error'
+                          ? 'bg-rose-500'
+                          : 'bg-amber-500'
+                    }`}
                   />
                 )}
               </button>
@@ -3219,6 +3617,31 @@ export default function App() {
                     </div>
                   ) : null}
 
+                  {githubStatus && (
+                    <div
+                      className={`p-2 rounded-lg border text-[11px] space-y-0.5 ${
+                        githubStatus.state === 'synced' || githubStatus.state === 'remote_ok'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : githubStatus.state === 'error'
+                            ? 'bg-rose-50 border-rose-200 text-rose-900'
+                            : 'bg-amber-50 border-amber-200 text-amber-950'
+                      }`}
+                    >
+                      <div className="font-semibold flex items-center justify-between gap-2">
+                        <span>GitHub Sync Status</span>
+                        <span className="font-mono-num text-[10px]">
+                          {githubStatus.remoteCommit || githubStatus.localCommit || '—'}
+                        </span>
+                      </div>
+                      <div>{githubStatus.message}</div>
+                      {githubStatus.repo && (
+                        <div className="text-[10px] opacity-80">
+                          {githubStatus.repo} ({githubStatus.branch || 'main'})
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="space-y-1.5 text-[11px] leading-relaxed text-slate-600">
                     <p>
                       <strong className="text-slate-800">Firebase:</strong>{' '}
@@ -3248,19 +3671,41 @@ export default function App() {
                   </div>
                 </div>
               )}
+              {autoSyncToast && !syncPanelOpen && (
+                <button
+                  type="button"
+                  onClick={() => setSyncPanelOpen(true)}
+                  className="fixed top-14 right-3 z-50 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold shadow-lg hover:bg-emerald-800 flex items-center gap-1.5 no-print"
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>{autoSyncToast}</span>
+                </button>
+              )}
             </div>
             {isAdmin && (
               <>
                 <button
                   type="button"
-                  onClick={() => handleOpenRevision('all')}
+                  onClick={() => {
+                    if (globalPaletteOpen) {
+                      setGlobalColorTarget({
+                        key: 'app:btn:revision',
+                        label: lang === 'de' ? 'Revision-Button' : 'Revizyon Butonu',
+                      });
+                      return;
+                    }
+                    handleOpenRevision('all');
+                  }}
+                  style={getAppStyle('app:btn:revision')}
                   title={
                     lang === 'de'
                       ? 'Revision / Änderungsverlauf'
                       : 'Revizyon Geçmişi'
                   }
                   aria-label="Revision"
-                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 text-[11px] font-semibold transition-colors"
+                  className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 text-[11px] font-semibold transition-colors ${
+                    globalPaletteOpen ? 'ring-1 ring-dashed ring-amber-500' : ''
+                  }`}
                 >
                   <History className="w-3.5 h-3.5" />
                   <span className="hidden md:inline">Revision</span>
@@ -3268,6 +3713,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setGlobalPaletteOpen((v) => !v)}
+                  style={getAppStyle('app:btn:palette')}
                   title={lang === 'de' ? 'App-Farbpalette' : 'Genel Renk Paleti'}
                   aria-label={lang === 'de' ? 'App-Farbpalette' : 'Genel Renk Paleti'}
                   className={`p-1.5 rounded-lg border transition-colors ${
@@ -3280,18 +3726,45 @@ export default function App() {
                 </button>
               </>
             )}
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs opacity-80 whitespace-nowrap shrink-0">
-              {isAdmin ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab('members')}
+              className="hidden sm:inline-flex items-center gap-1.5 text-xs opacity-90 hover:opacity-100 whitespace-nowrap shrink-0"
+              title={isAdmin ? t.admin : memberRecord?.displayName || user.displayName || ''}
+            >
+              {memberAvatars[user.uid]?.avatarDataUrl ? (
+                <img
+                  src={memberAvatars[user.uid].avatarDataUrl}
+                  alt=""
+                  className="w-6 h-6 rounded-full object-cover border border-slate-300 shrink-0"
+                />
+              ) : memberAvatars[user.uid]?.presetEmoji ? (
+                <span className="w-6 h-6 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-sm leading-none shrink-0">
+                  {memberAvatars[user.uid].presetEmoji}
+                </span>
+              ) : isAdmin ? (
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
               ) : (
                 <UserCheck className="w-3.5 h-3.5 text-blue-600" />
               )}
-              {isAdmin ? t.admin : memberRecord?.displayName || user.displayName}
-            </span>
+              <span>{isAdmin ? t.admin : memberRecord?.displayName || user.displayName}</span>
+            </button>
             <button
               type="button"
-              onClick={() => signOut(auth)}
-              className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1 sm:py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+              onClick={() => {
+                if (globalPaletteOpen && isAdmin) {
+                  setGlobalColorTarget({
+                    key: 'app:btn:logout',
+                    label: lang === 'de' ? 'Abmelden-Button' : 'Çıkış Butonu',
+                  });
+                  return;
+                }
+                void handleSignOut();
+              }}
+              style={getAppStyle('app:btn:logout')}
+              className={`inline-flex items-center gap-1.5 px-2 sm:px-3 py-1 sm:py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 ${
+                globalPaletteOpen && isAdmin ? 'ring-1 ring-dashed ring-amber-500' : ''
+              }`}
               aria-label={t.logout}
               title={t.logout}
             >
@@ -3360,6 +3833,26 @@ export default function App() {
                     {yr}
                   </button>
                 ))}
+                {(
+                  [
+                    { key: 'app:btn:sync', label: lang === 'de' ? 'Aktualisieren' : 'Güncelle' },
+                    { key: 'app:btn:lang', label: lang === 'de' ? 'Sprache' : 'Dil' },
+                    { key: 'app:btn:revision', label: 'Revision' },
+                    { key: 'app:btn:palette', label: lang === 'de' ? 'Palette' : 'Palet' },
+                    { key: 'app:btn:install', label: lang === 'de' ? 'Installieren' : 'Yükle' },
+                    { key: 'app:btn:logout', label: t.logout },
+                  ] as const
+                ).map((btn) => (
+                  <button
+                    key={btn.key}
+                    type="button"
+                    onClick={() => setGlobalColorTarget({ key: btn.key, label: btn.label })}
+                    style={getAppStyle(btn.key)}
+                    className="px-2 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100 font-medium"
+                  >
+                    {btn.label}
+                  </button>
+                ))}
               </div>
               <button
                 type="button"
@@ -3372,18 +3865,19 @@ export default function App() {
           </div>
         )}
 
-        {/* Excel-Style Registerkarte 5-Tab Bar — Active tab rises & scales slightly */}
+        {/* Excel-Style Registerkarte 6-Tab Bar — Active tab rises & scales slightly */}
         <nav
           aria-label="Ana Menü"
           className="w-full border-t border-slate-200 bg-slate-200/80 pt-1.5"
           style={getAppStyle('app:nav')}
         >
-          <div className="max-w-7xl mx-auto px-1.5 sm:px-6 grid grid-cols-[1.32fr_0.82fr_0.92fr_0.78fr_0.88fr] sm:flex sm:items-end gap-1 sm:gap-1.5">
+          <div className="max-w-7xl mx-auto px-1 sm:px-6 grid grid-cols-6 sm:flex sm:items-end gap-0.5 sm:gap-1.5">
             {(
               [
                 { id: 'nebenkosten', label: t.navNebenkosten, Icon: Receipt },
                 { id: 'waste', label: t.navWaste, Icon: Calendar },
                 { id: 'kasse', label: t.navKasse, Icon: Wallet },
+                { id: 'archiv', label: t.navArchiv, Icon: FolderArchive },
                 { id: 'info', label: t.navInfo, Icon: MessageSquare },
                 { id: 'members', label: t.navMembers, Icon: Users },
               ] as const
@@ -3617,6 +4111,7 @@ export default function App() {
             onUndo={handleUndo}
             availableYears={availableYears}
             onAddYear={handleAddYear}
+            onDeleteYear={isAdmin ? handleDeleteYear : undefined}
             building={building}
             yearData={editingBlanko ? blankoData : yearData}
             previousYearData={editingBlanko ? null : previousYearData}
@@ -3684,6 +4179,7 @@ export default function App() {
             onUndo={handleUndo}
             availableYears={availableYears}
             onAddYear={handleAddYear}
+            onDeleteYear={isAdmin ? handleDeleteYear : undefined}
             building={building}
             selectedYear={selectedYear}
             selectedMonth={selectedMonth}
@@ -3770,6 +4266,18 @@ export default function App() {
             cellStyles={building.cellStyles || {}}
             onSaveCellStyles={isAdmin ? handleSaveBuildingCellStyles : undefined}
           />
+        ) : activeTab === 'archiv' ? (
+          <ArchivPage
+            lang={lang}
+            userId={user.uid}
+            isAdmin={isAdmin}
+            building={building}
+            entries={archivDocs}
+            selectedYear={selectedYear}
+            cellStyles={building.cellStyles || {}}
+            onSaveCellStyles={isAdmin ? handleSaveBuildingCellStyles : undefined}
+            onRefresh={() => scheduleAutoSync(true)}
+          />
         ) : activeTab === 'info' ? (
           <InfoChatPage
             lang={lang}
@@ -3782,6 +4290,7 @@ export default function App() {
             isAdmin={isAdmin}
             building={building}
             messages={infoMessages}
+            avatars={memberAvatars}
             onSendMessage={handleSendInfoMessage}
             onDeleteMessage={handleDeleteInfoMessage}
             cellStyles={building.cellStyles || {}}
@@ -3791,8 +4300,10 @@ export default function App() {
           <MembersAdminPage
             lang={lang}
             isAdmin={isAdmin}
+            currentUid={user.uid}
             currentEmail={user.email || ''}
             currentMember={memberRecord}
+            avatars={memberAvatars}
             apartments={building.apartments}
             requests={allRequests}
             members={allMembers}
@@ -3807,9 +4318,7 @@ export default function App() {
             onRejectRequest={handleRejectRequest}
             onDeleteRequest={handleDeleteRequest}
             onUpdateMember={handleUpdateMember}
-            onLogout={async () => {
-              await signOut(auth);
-            }}
+            onLogout={handleSignOut}
             cellStyles={building.cellStyles || {}}
             onSaveCellStyles={isAdmin ? handleSaveBuildingCellStyles : undefined}
           />
@@ -3822,12 +4331,13 @@ export default function App() {
         className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-white/95 backdrop-blur border-t border-slate-300 shadow-[0_-4px_16px_rgba(15,23,42,0.1)] no-print pb-[max(0.45rem,env(safe-area-inset-bottom))]"
         style={getAppStyle('app:nav')}
       >
-        <div className="grid grid-cols-5 gap-1 px-1.5 pt-1.5">
+        <div className="grid grid-cols-6 gap-0.5 px-1 pt-1.5">
           {(
             [
               { id: 'nebenkosten', label: t.navNebenkosten, Icon: Receipt },
               { id: 'waste', label: t.navWaste, Icon: Calendar },
               { id: 'kasse', label: t.navKasse, Icon: Wallet },
+              { id: 'archiv', label: t.navArchiv, Icon: FolderArchive },
               { id: 'info', label: t.navInfo, Icon: MessageSquare },
               { id: 'members', label: t.navMembers, Icon: Users },
             ] as const

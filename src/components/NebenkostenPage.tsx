@@ -47,6 +47,7 @@ interface NebenkostenPageProps {
   onUndo: () => void;
   availableYears: number[];
   onAddYear: (newYear: number) => Promise<void>;
+  onDeleteYear?: (year: number) => Promise<void>;
   building: BuildingConfig;
   yearData: NebenkostenYearData;
   previousYearData: NebenkostenYearData | null;
@@ -100,6 +101,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
   onUndo,
   availableYears,
   onAddYear,
+  onDeleteYear,
   building,
   yearData,
   previousYearData,
@@ -165,6 +167,8 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
   const [newYearInput, setNewYearInput] = useState(
     String((availableYears[availableYears.length - 1] || 2027) + 1)
   );
+  const [confirmDeleteYear, setConfirmDeleteYear] = useState<number | null>(null);
+  const [deletingYear, setDeletingYear] = useState(false);
 
   // Receipt photo state
   const [uploadingReceiptItemId, setUploadingReceiptItemId] = useState<string | null>(null);
@@ -2117,7 +2121,69 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                 <Plus className="w-3.5 h-3.5" />
               </button>
             )}
+            {isAdmin && !isBlanko && onDeleteYear && availableYears.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setConfirmDeleteYear((prev) =>
+                    prev === selectedYear ? null : selectedYear
+                  )
+                }
+                title={
+                  lang === 'de'
+                    ? `Jahr ${selectedYear} löschen`
+                    : `${selectedYear} yılını sil`
+                }
+                aria-label={
+                  lang === 'de'
+                    ? `Jahr ${selectedYear} löschen`
+                    : `${selectedYear} yılını sil`
+                }
+                className="inline-flex items-center justify-center px-2 py-1.5 text-xs font-medium text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-md transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
+          {isAdmin && confirmDeleteYear !== null && onDeleteYear && (
+            <div className="w-full flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900">
+              <span>
+                {lang === 'de'
+                  ? `Jahr ${confirmDeleteYear} wirklich löschen? (Nebenkosten & Müllkalender für ${confirmDeleteYear} werden entfernt.)`
+                  : `${confirmDeleteYear} yılı gerçekten silinsin mi? (${confirmDeleteYear} Nebenkosten ve Müll kayıtları kaldırılır.)`}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={deletingYear}
+                  onClick={async () => {
+                    const yr = confirmDeleteYear;
+                    setDeletingYear(true);
+                    try {
+                      await onDeleteYear(yr);
+                      setConfirmDeleteYear(null);
+                    } finally {
+                      setDeletingYear(false);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded bg-rose-600 text-white font-semibold hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {deletingYear
+                    ? '...'
+                    : lang === 'de'
+                      ? 'Löschen'
+                      : 'Sil'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteYear(null)}
+                  className="px-2.5 py-1 rounded bg-white border border-rose-300 text-rose-800 font-medium hover:bg-rose-100"
+                >
+                  {t.cancel}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

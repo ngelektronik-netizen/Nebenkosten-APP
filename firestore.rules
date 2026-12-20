@@ -40,7 +40,7 @@ service cloud.firestore {
 
     function isValidBuildingConfig(data) {
       return data.keys().hasAll(['address', 'city', 'activeYear', 'apartments', 'providers', 'updatedAt', 'updatedBy']) &&
-        data.keys().hasOnly(['address', 'city', 'activeYear', 'apartments', 'providers', 'cellStyles', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['address', 'city', 'activeYear', 'apartments', 'providers', 'deletedYears', 'cellStyles', 'updatedAt', 'updatedBy']) &&
         data.address is string && data.address.size() >= 1 && data.address.size() <= 160 &&
         data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
         data.activeYear is int && data.activeYear >= 2000 && data.activeYear <= 2100 &&
@@ -48,6 +48,7 @@ service cloud.firestore {
         data.apartments[0] is map &&
         data.providers is list && data.providers.size() <= 15 &&
         (data.providers.size() == 0 || data.providers[0] is map) &&
+        (!('deletedYears' in data) || (data.deletedYears is list && data.deletedYears.size() <= 30 && (data.deletedYears.size() == 0 || data.deletedYears[0] is int))) &&
         (!('cellStyles' in data) || (data.cellStyles is map && data.cellStyles.size() <= 300)) &&
         data.updatedAt is timestamp &&
         isValidId(data.updatedBy);
@@ -205,6 +206,40 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidArchivDoc(data) {
+      return data.keys().hasAll(['id', 'archiveNumber', 'seq', 'year', 'source', 'refId', 'label', 'date', 'imageDataUrl', 'mimeType', 'fileName', 'createdAt', 'createdBy']) &&
+        data.keys().hasOnly(['id', 'archiveNumber', 'seq', 'year', 'source', 'refId', 'receiptId', 'label', 'date', 'imageDataUrl', 'mimeType', 'fileName', 'createdAt', 'createdBy']) &&
+        isValidId(data.id) &&
+        data.archiveNumber is string && data.archiveNumber.size() >= 3 && data.archiveNumber.size() <= 40 && data.archiveNumber.matches('^[A-Z0-9_\\-]+$') &&
+        data.seq is int && data.seq >= 1 && data.seq <= 1000000 &&
+        data.year is int && data.year >= 2000 && data.year <= 2100 &&
+        data.source is string && data.source in ['nebenkosten', 'kasse', 'archiv'] &&
+        isValidId(data.refId) &&
+        (!('receiptId' in data) || data.receiptId == '' || isValidId(data.receiptId)) &&
+        data.label is string && data.label.size() <= 200 &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.imageDataUrl is string && data.imageDataUrl.size() >= 30 && data.imageDataUrl.size() <= 750000 &&
+        data.imageDataUrl.split(',')[0] in ['data:image/jpeg;base64', 'data:image/png;base64', 'data:image/webp;base64'] &&
+        data.mimeType is string && data.mimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160 &&
+        data.createdAt is timestamp &&
+        isValidId(data.createdBy);
+    }
+
+    function isValidMemberAvatar(data) {
+      return data.keys().hasAll(['uid', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'avatarDataUrl', 'mimeType', 'presetEmoji', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        (!('avatarDataUrl' in data) || (
+          data.avatarDataUrl is string &&
+          data.avatarDataUrl.size() <= 180000 &&
+          (data.avatarDataUrl == '' || (data.avatarDataUrl.size() >= 30 && data.avatarDataUrl.split(',')[0] in ['data:image/jpeg;base64', 'data:image/png;base64', 'data:image/webp;base64']))
+        )) &&
+        (!('mimeType' in data) || data.mimeType in ['image/jpeg', 'image/png', 'image/webp']) &&
+        (!('presetEmoji' in data) || (data.presetEmoji is string && data.presetEmoji.size() <= 16)) &&
+        data.updatedAt is timestamp;
+    }
+
     match /buildingConfig/{configId} {
       allow get: if isValidId(configId) && (isAdmin() || isApprovedMember());
       allow list: if isAdmin() || isApprovedMember();
@@ -212,7 +247,7 @@ service cloud.firestore {
         incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(configId) && isValidBuildingConfig(incoming()) &&
         incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['address', 'city', 'activeYear', 'apartments', 'providers', 'cellStyles', 'updatedAt', 'updatedBy']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['address', 'city', 'activeYear', 'apartments', 'providers', 'deletedYears', 'cellStyles', 'updatedAt', 'updatedBy']);
       allow delete: if isAdmin() && isValidId(configId);
     }
 
@@ -404,6 +439,44 @@ service cloud.firestore {
         incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(revisionId);
+    }
+
+    match /archivDocs/{docId} {
+      allow get: if isValidId(docId) && (isAdmin() || isApprovedMember());
+      allow list: if isAdmin() || isApprovedMember();
+      allow create: if isAdmin() && isValidId(docId) &&
+        isValidArchivDoc(incoming()) &&
+        incoming().id == docId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(docId) &&
+        isValidArchivDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().archiveNumber == existing().archiveNumber &&
+        incoming().seq == existing().seq &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['label', 'date', 'year', 'source', 'imageDataUrl', 'mimeType', 'fileName']);
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /memberAvatars/{uid} {
+      allow get: if isValidId(uid) && (isAdmin() || isApprovedMember());
+      allow list: if isAdmin() || isApprovedMember();
+      allow create: if isValidId(uid) && isVerified() &&
+        isValidMemberAvatar(incoming()) &&
+        incoming().uid == uid &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (uid == request.auth.uid && isApprovedMember()));
+      allow update: if isValidId(uid) && isVerified() &&
+        isValidMemberAvatar(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['avatarDataUrl', 'mimeType', 'presetEmoji', 'updatedAt']) &&
+        (isAdmin() || (uid == request.auth.uid && isApprovedMember()));
+      allow delete: if isValidId(uid) && isVerified() && (
+        isAdmin() || (uid == request.auth.uid && isApprovedMember())
+      );
     }
   }
 }

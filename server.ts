@@ -1,9 +1,14 @@
 import express from 'express';
 import path from 'path';
+import { existsSync } from 'fs';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
+
+const execFileAsync = promisify(execFile);
 
 dotenv.config();
 
@@ -36,6 +41,165 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  app.get('/api/github-sync-status', async (_req, res) => {
+    const checkedAt = new Date().toISOString();
+    const hasLocalGit = existsSync(path.resolve(__dirname, '.git'));
+    let branch: string | null = null;
+    let localCommit: string | null = null;
+    let localCommitMessage: string | null = null;
+    let dirtyCount = 0;
+
+    if (hasLocalGit) {
+      try {
+        const [brOut, shaOut, msgOut, stOut] = await Promise.all([
+          execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: __dirname }),
+          execFileAsync('git', ['rev-parse', '--short', 'HEAD'], { cwd: __dirname }),
+          execFileAsync('git', ['log', '-1', '--pretty=%s'], { cwd: __dirname }),
+          execFileAsync('git', ['status', '--porcelain'], { cwd: __dirname }),
+        ]);
+        branch = brOut.stdout.trim() || null;
+        localCommit = shaOut.stdout.trim() || null;
+        localCommitMessage = msgOut.stdout.trim().slice(0, 120) || null;
+        dirtyCount = stOut.stdout
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean).length;
+      } catch {
+        // non-fatal git inspection fallback
+      }
+    }
+
+    const rawRepo = (process.env.GITHUB_REPO || '').trim();
+    const rawBranch = (process.env.GITHUB_BRANCH || branch || 'main').trim();
+    const repoValid = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(rawRepo);
+    const branchValid = /^[a-zA-Z0-9_./-]+$/.test(rawBranch);
+    const token = (process.env.GITHUB_TOKEN || '').trim();
+
+    if (repoValid && branchValid) {
+      try {
+        const headers: Record<string, string> = {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'Nebenkosten_App-SyncCheck',
+        };
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+        const apiUrl = `https://api.github.com/repos/${rawRepo}/commits/${encodeURIComponent(rawBranch)}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const ghRes = await fetch(apiUrl, { headers, signal: controller.signal });
+        clearTimeout(timer);
+
+        if (!ghRes.ok) {
+          return res.json({
+            checkedAt,
+            hasLocalGit,
+            remoteConfigured: true,
+            repo: rawRepo,
+            branch: rawBranch,
+            localCommit,
+            localCommitMessage,
+            remoteCommit: null,
+            remoteCommitDate: null,
+            dirtyCount,
+            state: 'error',
+            message: `GitHub API HTTP ${ghRes.status}`,
+          });
+        }
+
+        const ghData = (await ghRes.json()) as {
+          sha?: string;
+          commit?: { message?: string; author?: { date?: string } };
+        };
+        const remoteCommit = ghData.sha ? ghData.sha.slice(0, 7) : null;
+        const remoteCommitDate = ghData.commit?.author?.date || null;
+
+        let state: 'synced' | 'local_changes' | 'out_of_sync' | 'remote_ok' = 'remote_ok';
+        let message = remoteCommit
+          ? `GitHub verbunden (${remoteCommit})`
+          : 'GitHub erreichbar';
+
+        if (hasLocalGit && localCommit && remoteCommit) {
+          if (dirtyCount > 0) {
+            state = 'local_changes';
+            message = `${dirtyCount} ungesicherte lokale Änderungen`;
+          } else if (localCommit === remoteCommit) {
+            state = 'synced';
+            message = `Synchronisiert (${localCommit})`;
+          } else {
+            state = 'out_of_sync';
+            message = `Lokal ${localCommit} ≠ GitHub ${remoteCommit}`;
+          }
+        }
+
+        return res.json({
+          checkedAt,
+          hasLocalGit,
+          remoteConfigured: true,
+          repo: rawRepo,
+          branch: rawBranch,
+          localCommit,
+          localCommitMessage,
+          remoteCommit,
+          remoteCommitDate,
+          dirtyCount,
+          state,
+          message,
+        });
+      } catch (err) {
+        return res.json({
+          checkedAt,
+          hasLocalGit,
+          remoteConfigured: true,
+          repo: rawRepo,
+          branch: rawBranch,
+          localCommit,
+          localCommitMessage,
+          remoteCommit: null,
+          remoteCommitDate: null,
+          dirtyCount,
+          state: 'error',
+          message: err instanceof Error ? err.message : 'GitHub Check fehlgeschlagen',
+        });
+      }
+    }
+
+    if (hasLocalGit) {
+      return res.json({
+        checkedAt,
+        hasLocalGit: true,
+        remoteConfigured: false,
+        repo: null,
+        branch,
+        localCommit,
+        localCommitMessage,
+        remoteCommit: null,
+        remoteCommitDate: null,
+        dirtyCount,
+        state: dirtyCount > 0 ? 'local_changes' : 'not_configured',
+        message:
+          dirtyCount > 0
+            ? `${dirtyCount} lokale Änderungen (GitHub-Repo nicht konfiguriert)`
+            : 'Lokales Git erkannt (GITHUB_REPO nicht gesetzt)',
+      });
+    }
+
+    return res.json({
+      checkedAt,
+      hasLocalGit: false,
+      remoteConfigured: false,
+      repo: null,
+      branch: null,
+      localCommit: null,
+      localCommitMessage: null,
+      remoteCommit: null,
+      remoteCommitDate: null,
+      dirtyCount: 0,
+      state: 'not_configured',
+      message: 'Cloud-Vorschau: Daten in Firebase synchron; Code-Sync via AI Studio GitHub-Panel',
+    });
   });
 
   app.post('/api/analyze-rechnung', async (req, res) => {

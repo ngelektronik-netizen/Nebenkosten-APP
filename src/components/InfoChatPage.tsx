@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MessageSquare, Palette, Send, ShieldCheck, Trash2 } from 'lucide-react';
-import type { BuildingConfig, CellStyleOverride, InfoMessage } from '../types/app';
+import type {
+  BuildingConfig,
+  CellStyleOverride,
+  InfoMessage,
+  MemberAvatar,
+} from '../types/app';
 import { type Lang, useT } from '../lib/i18n';
 import { ColorPopover } from './ColorPopover';
 
@@ -11,6 +16,7 @@ interface InfoChatPageProps {
   isAdmin: boolean;
   building: BuildingConfig;
   messages: InfoMessage[];
+  avatars?: Record<string, MemberAvatar>;
   onSendMessage: (text: string) => Promise<void>;
   onDeleteMessage: (messageId: string) => Promise<void>;
   cellStyles?: Record<string, CellStyleOverride>;
@@ -44,6 +50,7 @@ export const InfoChatPage: React.FC<InfoChatPageProps> = ({
   isAdmin,
   building,
   messages,
+  avatars = {},
   onSendMessage,
   onDeleteMessage,
   cellStyles = {},
@@ -395,6 +402,7 @@ export const InfoChatPage: React.FC<InfoChatPageProps> = ({
               msg.senderRole === 'admin'
                 ? '#059669'
                 : aptInfo?.color || '#475569';
+            const senderAvatar = avatars[msg.senderUid];
 
             return (
               <div
@@ -402,13 +410,29 @@ export const InfoChatPage: React.FC<InfoChatPageProps> = ({
                 className={`flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}
               >
                 {!isMine && (
-                  <div
-                    className="w-8 h-8 rounded-full text-white text-[11px] font-bold flex items-center justify-center shrink-0 shadow-xs"
-                    style={{ backgroundColor: avatarColor }}
-                    title={msg.senderName}
-                  >
-                    {getInitials(msg.senderName)}
-                  </div>
+                  senderAvatar?.avatarDataUrl ? (
+                    <img
+                      src={senderAvatar.avatarDataUrl}
+                      alt={msg.senderName}
+                      title={msg.senderName}
+                      className="w-8 h-8 rounded-full object-cover shrink-0 border border-slate-200 shadow-xs"
+                    />
+                  ) : senderAvatar?.presetEmoji ? (
+                    <div
+                      className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 text-base flex items-center justify-center shrink-0 shadow-xs"
+                      title={msg.senderName}
+                    >
+                      {senderAvatar.presetEmoji}
+                    </div>
+                  ) : (
+                    <div
+                      className="w-8 h-8 rounded-full text-white text-[11px] font-bold flex items-center justify-center shrink-0 shadow-xs"
+                      style={{ backgroundColor: avatarColor }}
+                      title={msg.senderName}
+                    >
+                      {getInitials(msg.senderName)}
+                    </div>
+                  )
                 )}
 
                 <div
@@ -514,13 +538,29 @@ export const InfoChatPage: React.FC<InfoChatPageProps> = ({
                 </div>
 
                 {isMine && (
-                  <div
-                    className="w-8 h-8 rounded-full text-white text-[11px] font-bold flex items-center justify-center shrink-0 shadow-xs"
-                    style={{ backgroundColor: avatarColor }}
-                    title={currentName}
-                  >
-                    {getInitials(currentName)}
-                  </div>
+                  senderAvatar?.avatarDataUrl ? (
+                    <img
+                      src={senderAvatar.avatarDataUrl}
+                      alt={currentName}
+                      title={currentName}
+                      className="w-8 h-8 rounded-full object-cover shrink-0 border border-slate-200 shadow-xs"
+                    />
+                  ) : senderAvatar?.presetEmoji ? (
+                    <div
+                      className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 text-base flex items-center justify-center shrink-0 shadow-xs"
+                      title={currentName}
+                    >
+                      {senderAvatar.presetEmoji}
+                    </div>
+                  ) : (
+                    <div
+                      className="w-8 h-8 rounded-full text-white text-[11px] font-bold flex items-center justify-center shrink-0 shadow-xs"
+                      style={{ backgroundColor: avatarColor }}
+                      title={currentName}
+                    >
+                      {getInitials(currentName)}
+                    </div>
+                  )
                 )}
               </div>
             );

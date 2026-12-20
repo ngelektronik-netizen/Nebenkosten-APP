@@ -1,0 +1,824 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  Download,
+  Edit3,
+  Eye,
+  FileDown,
+  FileText,
+  FolderArchive,
+  Loader2,
+  Palette,
+  Save,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type {
+  ArchivDoc,
+  ArchivSource,
+  BuildingConfig,
+  CellStyleOverride,
+} from '../types/app';
+import type { Lang } from '../lib/i18n';
+import { compressReceiptImage } from '../lib/receipts';
+import {
+  createArchivEntryFromDataUrl,
+  deleteArchivDoc,
+  downloadArchivPdf,
+  downloadCombinedArchivPdf,
+  generateArchivPdfBlobUrl,
+  updateArchivDocMeta,
+} from '../lib/archiv';
+import { ColorPopover } from './ColorPopover';
+
+interface ArchivPageProps {
+  lang: Lang;
+  userId: string;
+  isAdmin: boolean;
+  building: BuildingConfig;
+  entries: ArchivDoc[];
+  selectedYear: number;
+  cellStyles?: Record<string, CellStyleOverride>;
+  onSaveCellStyles?: (next: Record<string, CellStyleOverride>) => Promise<void>;
+  onRefresh?: () => void;
+}
+
+function getTodayIso(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export const ArchivPage: React.FC<ArchivPageProps> = ({
+  lang,
+  userId,
+  isAdmin,
+  building,
+  entries,
+  selectedYear,
+  cellStyles = {},
+  onSaveCellStyles,
+  onRefresh,
+}) => {
+  const de = lang === 'de';
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+
+  const [sourceFilter, setSourceFilter] = useState<'all' | ArchivSource>('all');
+  const [yearFilter, setYearFilter] = useState<string>('all');
+  const [searchText, setSearchText] = useState('');
+
+  // Quick capture / upload metadata
+  const [newLabel, setNewLabel] = useState('');
+  const [newDate, setNewDate] = useState(getTodayIso());
+  const [uploading, setUploading] = useState(false);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Per-item PDF actions
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadingAll, setDownloadingAll] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<ArchivDoc | null>(null);
+  const [previewPdfUrl, setPreviewPdfUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  // Inline edit / delete confirm
+  const [editingDoc, setEditingDoc] = useState<ArchivDoc | null>(null);
+  const [editLabel, setEditLabel] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Color palette state
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [activeColorTarget, setActiveColorTarget] = useState<{
+    key: string;
+    label: string;
+  } | null>(null);
+
+  const getStyle = (key: string): React.CSSProperties => {
+    const ov = cellStyles[key];
+    if (!ov) return {};
+    return {
+      ...(ov.bg ? { backgroundColor: ov.bg } : {}),
+      ...(ov.text ? { color: ov.text } : {}),
+      ...(ov.border ? { borderColor: ov.border } : {}),
+    };
+  };
+
+  const fullAddress = `${building.address}, ${building.city}`;
+
+  const availableYears = useMemo(() => {
+    const set = new Set<number>([selectedYear]);
+    entries.forEach((e) => set.add(e.year));
+    return Array.from(set).sort((a, b) => b - a);
+  }, [entries, selectedYear]);
+
+  const filtered = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return entries.filter((item) => {
+      if (sourceFilter !== 'all' && item.source !== sourceFilter) return false;
+      if (yearFilter !== 'all' && String(item.year) !== yearFilter) return false;
+      if (q) {
+        const hay = `${item.archiveNumber} ${item.label} ${item.date} ${item.source} ${item.fileName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [entries, sourceFilter, yearFilter, searchText]);
+
+  const sourceBadge = (source: ArchivSource) => {
+    if (source === 'nebenkosten') {
+      return {
+        label: de ? 'Nebenkosten' : 'Yan Giderler',
+        cls: 'bg-blue-50 text-blue-800 border-blue-200',
+      };
+    }
+    if (source === 'kasse') {
+      return {
+        label: de ? 'Kasse' : 'Kasa',
+        cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+      };
+    }
+    return {
+      label: de ? 'Archiv' : 'Arşiv',
+      cls: 'bg-amber-50 text-amber-900 border-amber-200',
+    };
+  };
+
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    if (!previewDoc) {
+      setPreviewPdfUrl(null);
+      return;
+    }
+    setPreviewLoading(true);
+    generateArchivPdfBlobUrl(previewDoc, fullAddress)
+      .then((url) => {
+        if (!active) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        createdUrl = url;
+        setPreviewPdfUrl(url);
+      })
+      .catch(() => {
+        if (active) setPreviewPdfUrl(null);
+      })
+      .finally(() => {
+        if (active) setPreviewLoading(false);
+      });
+
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [previewDoc, fullAddress]);
+
+  const handleCaptureFile = async (file: File) => {
+    if (!isAdmin) return;
+    setUploading(true);
+    setFeedback(null);
+    try {
+      const { dataUrl, mimeType } = await compressReceiptImage(file);
+      const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(newDate) ? newDate : getTodayIso();
+      const year = parseInt(dateStr.slice(0, 4), 10) || selectedYear;
+      const labelToUse =
+        newLabel.trim() ||
+        (de ? `Rechnung vom ${dateStr}` : `Fatura ${dateStr}`);
+
+      const created = await createArchivEntryFromDataUrl({
+        source: 'archiv',
+        refId: `arch_${Date.now()}`,
+        label: labelToUse,
+        date: dateStr,
+        year,
+        dataUrl,
+        mimeType,
+        userId,
+      });
+
+      setNewLabel('');
+      setFeedback({
+        ok: true,
+        text: de
+          ? `Automatisch als PDF archiviert: ${created.archiveNumber}`
+          : `Otomatik PDF olarak arşivlendi: ${created.archiveNumber}`,
+      });
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : de
+              ? 'Archivierung fehlgeschlagen.'
+              : 'Arşivleme başarısız oldu.',
+      });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDownloadPdf = async (entry: ArchivDoc) => {
+    setDownloadingId(entry.id);
+    try {
+      await downloadArchivPdf(entry, fullAddress);
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : de
+              ? 'PDF konnte nicht erstellt werden.'
+              : 'PDF oluşturulamadı.',
+      });
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleDownloadCombined = async () => {
+    if (!filtered.length) return;
+    setDownloadingAll(true);
+    try {
+      const title =
+        yearFilter === 'all'
+          ? `Archiv_Rechnungen_${sourceFilter}`
+          : `Archiv_${yearFilter}_${sourceFilter}`;
+      await downloadCombinedArchivPdf(filtered, title, fullAddress);
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : de
+              ? 'Gesamt-PDF fehlgeschlagen.'
+              : 'Toplu PDF oluşturulamadı.',
+      });
+    } finally {
+      setDownloadingAll(false);
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editingDoc) return;
+    setSavingEdit(true);
+    try {
+      const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(editDate)
+        ? editDate
+        : editingDoc.date;
+      const year = parseInt(cleanDate.slice(0, 4), 10) || editingDoc.year;
+      await updateArchivDocMeta(editingDoc, {
+        label: editLabel,
+        date: cleanDate,
+        year,
+      });
+      setEditingDoc(null);
+      if (onRefresh) onRefresh();
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleDelete = async (entry: ArchivDoc) => {
+    await deleteArchivDoc(entry.id);
+    setConfirmDeleteId(null);
+    if (previewDoc?.id === entry.id) setPreviewDoc(null);
+    if (onRefresh) onRefresh();
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Hidden Camera & File Inputs */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleCaptureFile(f);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={uploadInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleCaptureFile(f);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Header & Camera Capture Card */}
+      <section
+        className={`bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 ${
+          paletteOpen ? 'ring-1 ring-amber-400 cursor-pointer' : ''
+        }`}
+        style={getStyle('archiv:header')}
+        onClick={() => {
+          if (paletteOpen && isAdmin) {
+            setActiveColorTarget({
+              key: 'archiv:header',
+              label: de ? 'Archiv Kopfzeile' : 'Arşiv Başlık Alanı',
+            });
+          }
+        }}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <FolderArchive className="w-6 h-6 text-slate-800 shrink-0 mt-0.5" />
+            <div>
+              <h1 className="text-base sm:text-lg font-bold text-slate-900">
+                {de ? 'Rechnungs-Archiv (Auto-PDF)' : 'Fatura Arşivi (Otomatik PDF)'}
+              </h1>
+              <p className="text-xs text-slate-500">
+                {de
+                  ? 'Alle Fotos aus Nebenkosten, Kasse und hier werden automatisch nummeriert (ARCH-YYYY-NNNN) und als A4-PDF abgelegt.'
+                  : 'Nebenkosten, Kasa ve buradan çekilen tüm fatura fotoğrafları otomatik numaralandırılır ve A4 PDF olarak dosyalanır.'}
+              </p>
+            </div>
+          </div>
+
+          <div
+            className="flex flex-wrap items-center gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {isAdmin && onSaveCellStyles && (
+              <button
+                type="button"
+                onClick={() => setPaletteOpen((v) => !v)}
+                className={`p-1.5 rounded-lg border transition-colors ${
+                  paletteOpen
+                    ? 'bg-amber-100 border-amber-400 text-amber-900'
+                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                }`}
+                title={de ? 'Farbpalette' : 'Renk Paleti'}
+              >
+                <Palette className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!filtered.length || downloadingAll}
+              onClick={handleDownloadCombined}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-40"
+            >
+              {downloadingAll ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileDown className="w-3.5 h-3.5" />
+              )}
+              {de ? 'Gesamt-PDF' : 'Toplu PDF'} ({filtered.length})
+            </button>
+          </div>
+        </div>
+
+        {/* Admin Direct Camera → PDF Capture Bar */}
+        {isAdmin && (
+          <div
+            className="bg-slate-50 border border-slate-200 rounded-xl p-3 sm:p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_150px_auto] gap-2.5 items-end">
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold text-slate-700">
+                  {de ? 'Bezeichnung / Rechnungsnotiz (optional)' : 'Fatura Açıklaması (isteğe bağlı)'}
+                </span>
+                <input
+                  type="text"
+                  value={newLabel}
+                  onChange={(e) => setNewLabel(e.target.value)}
+                  placeholder={
+                    de
+                      ? 'z. B. Belkaw Gasabrechnung, Handwerker...'
+                      : 'Örn. Belkaw gaz faturası, tamirat...'
+                  }
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+                />
+              </label>
+
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold text-slate-700">
+                  {de ? 'Datum' : 'Tarih'}
+                </span>
+                <input
+                  type="date"
+                  value={newDate}
+                  onChange={(e) => setNewDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900 font-mono-num"
+                />
+              </label>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {uploading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Camera className="w-4 h-4" />
+                  )}
+                  {de ? 'Foto → PDF' : 'Fotoğraf Çek → PDF'}
+                </button>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => uploadInputRef.current?.click()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                  title={de ? 'Bild aus Galerie wählen' : 'Galeriden resim seç'}
+                >
+                  <Upload className="w-4 h-4" />
+                  <span className="hidden sm:inline">
+                    {de ? 'Datei' : 'Dosya'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {feedback && (
+              <div
+                className={`px-3 py-2 rounded-lg text-xs font-semibold border ${
+                  feedback.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
+                {feedback.text}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Filter & Search Bar */}
+        <div
+          className="flex flex-wrap items-center justify-between gap-2.5 pt-1"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: de ? 'Alle' : 'Tümü' },
+                { id: 'nebenkosten', label: de ? 'Nebenkosten' : 'Yan Giderler' },
+                { id: 'kasse', label: de ? 'Kasse' : 'Kasa' },
+                { id: 'archiv', label: de ? 'Sonstige' : 'Diğer Arşiv' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSourceFilter(tab.id)}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
+                  sourceFilter === tab.id
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+
+            <select
+              value={yearFilter}
+              onChange={(e) => setYearFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-800"
+            >
+              <option value="all">{de ? 'Alle Jahre' : 'Tüm Yıllar'}</option>
+              {availableYears.map((yr) => (
+                <option key={yr} value={String(yr)}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="relative flex-1 min-w-[180px] max-w-xs">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder={de ? 'Nr., Notiz oder Datum suchen...' : 'No, açıklama veya tarih ara...'}
+              className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Numbered Archive List */}
+      <section className="space-y-3">
+        {filtered.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+            <FileText className="w-8 h-8 text-slate-300 mx-auto" />
+            <p className="text-sm font-semibold text-slate-700">
+              {de
+                ? 'Keine archivierten Rechnungen gefunden.'
+                : 'Henüz arşivlenmiş fatura bulunamadı.'}
+            </p>
+            <p className="text-xs text-slate-500">
+              {de
+                ? 'Fotografieren Sie oben oder direkt in Nebenkosten / Kasse eine Rechnung – sie erscheint hier automatisch als nummeriertes PDF.'
+                : 'Yukarıdan veya Nebenkosten / Kasa sayfasından bir fatura çektiğinizde otomatik numaralanıp PDF olarak burada listelenir.'}
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            {filtered.map((item) => {
+              const badge = sourceBadge(item.source);
+              const isConfirmDel = confirmDeleteId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs flex flex-col"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDoc(item)}
+                    className="relative h-36 w-full bg-slate-100 border-b border-slate-200 overflow-hidden group text-left"
+                  >
+                    <img
+                      src={item.imageDataUrl}
+                      alt={item.label}
+                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform"
+                    />
+                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/90 text-white text-[11px] font-mono-num font-bold shadow">
+                      {item.archiveNumber}
+                    </span>
+                    <span
+                      className={`absolute top-2 right-2 px-2 py-0.5 rounded border text-[10px] font-bold ${badge.cls}`}
+                    >
+                      {badge.label}
+                    </span>
+                  </button>
+
+                  <div className="p-3.5 space-y-2.5 flex-1 flex flex-col justify-between">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 font-mono-num">
+                        <span>{item.date}</span>
+                        <span className="font-semibold text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded text-[10px]">
+                          PDF
+                        </span>
+                      </div>
+                      <h3 className="text-sm font-bold text-slate-900 break-words leading-snug">
+                        {item.label}
+                      </h3>
+                      <p className="text-[10px] text-slate-400 truncate font-mono-num">
+                        {item.fileName}
+                      </p>
+                    </div>
+
+                    <div className="space-y-2 pt-1 border-t border-slate-100">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDoc(item)}
+                          className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-800 hover:bg-slate-100"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          {de ? 'Öffnen' : 'Aç'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={downloadingId === item.id}
+                          onClick={() => void handleDownloadPdf(item)}
+                          className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+                        >
+                          {downloadingId === item.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                          PDF
+                        </button>
+                        {isAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDoc(item);
+                                setEditLabel(item.label);
+                                setEditDate(item.date);
+                              }}
+                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                              title={de ? 'Bearbeiten' : 'Düzenle'}
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDeleteId(isConfirmDel ? null : item.id)
+                              }
+                              className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50 hover:border-rose-200"
+                              title={de ? 'Löschen' : 'Sil'}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      {isConfirmDel && (
+                        <div className="flex items-center justify-between gap-2 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 text-[11px] text-rose-900">
+                          <span>{de ? 'Löschen?' : 'Silinsin mi?'}</span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700"
+                            >
+                              {de ? 'Nein' : 'Hayır'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(item)}
+                              className="px-2 py-0.5 rounded bg-rose-600 text-white font-semibold"
+                            >
+                              {de ? 'Ja' : 'Evet'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* PDF / Image Preview Modal */}
+      {previewDoc && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-2.5 sm:p-4 no-print"
+          onClick={() => setPreviewDoc(null)}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 w-full max-w-4xl h-[90dvh] flex flex-col shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 bg-slate-50 shrink-0">
+              <div className="min-w-0">
+                <div className="text-xs font-mono-num font-bold text-slate-500">
+                  {previewDoc.archiveNumber} · {previewDoc.date}
+                </div>
+                <div className="text-sm font-bold text-slate-900 truncate">
+                  {previewDoc.label}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadPdf(previewDoc)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {de ? 'PDF speichern' : 'PDF İndir'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDoc(null)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 bg-slate-100 overflow-auto flex items-center justify-center p-2">
+              {previewLoading ? (
+                <div className="flex items-center gap-2 text-sm text-slate-600">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  {de ? 'PDF wird erstellt...' : 'PDF oluşturuluyor...'}
+                </div>
+              ) : previewPdfUrl ? (
+                <div className="w-full h-full flex flex-col gap-2">
+                  <iframe
+                    src={previewPdfUrl}
+                    title={previewDoc.archiveNumber}
+                    className="w-full flex-1 rounded border border-slate-300 bg-white hidden sm:block"
+                  />
+                  {/* On mobile browsers iframe PDF preview is often blank, so show crisp image preview */}
+                  <img
+                    src={previewDoc.imageDataUrl}
+                    alt={previewDoc.label}
+                    className="max-h-full w-auto mx-auto rounded shadow border border-slate-200 sm:hidden"
+                  />
+                </div>
+              ) : (
+                <img
+                  src={previewDoc.imageDataUrl}
+                  alt={previewDoc.label}
+                  className="max-h-full w-auto mx-auto rounded shadow border border-slate-200"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Metadata Modal */}
+      {editingDoc && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4 no-print"
+          onClick={() => setEditingDoc(null)}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 w-full max-w-md p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">
+                {editingDoc.archiveNumber} · {de ? 'Bearbeiten' : 'Düzenle'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingDoc(null)}
+                className="p-1 text-slate-500 hover:bg-slate-100 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <label className="block space-y-1 text-xs">
+              <span className="font-semibold text-slate-700">
+                {de ? 'Bezeichnung' : 'Açıklama'}
+              </span>
+              <input
+                type="text"
+                value={editLabel}
+                onChange={(e) => setEditLabel(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </label>
+            <label className="block space-y-1 text-xs">
+              <span className="font-semibold text-slate-700">
+                {de ? 'Datum' : 'Tarih'}
+              </span>
+              <input
+                type="date"
+                value={editDate}
+                onChange={(e) => setEditDate(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+              />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingDoc(null)}
+                className="px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-lg"
+              >
+                {de ? 'Abbrechen' : 'İptal'}
+              </button>
+              <button
+                type="button"
+                disabled={savingEdit}
+                onClick={() => void handleSaveEdit()}
+                className="inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {de ? 'Speichern' : 'Kaydet'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeColorTarget && onSaveCellStyles && (
+        <ColorPopover
+          lang={lang}
+          targetLabel={activeColorTarget.label}
+          currentStyle={cellStyles[activeColorTarget.key] || {}}
+          onChange={(next) => {
+            void onSaveCellStyles({
+              ...cellStyles,
+              [activeColorTarget.key]: next,
+            });
+          }}
+          onReset={() => {
+            const nextStyles = { ...cellStyles };
+            delete nextStyles[activeColorTarget.key];
+            void onSaveCellStyles(nextStyles);
+            setActiveColorTarget(null);
+          }}
+          onClose={() => setActiveColorTarget(null)}
+        />
+      )}
+    </div>
+  );
+};

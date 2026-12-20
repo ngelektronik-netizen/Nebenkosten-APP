@@ -10,6 +10,7 @@
         "activeYear": { "type": "integer" },
         "apartments": { "type": "array", "description": "Up to 10 apartment units" },
         "providers": { "type": "array", "description": "Up to 15 utility providers with Kundennummer and IBAN" },
+        "deletedYears": { "type": "array", "description": "Optional list of default years explicitly deleted by admin (max 30)" },
         "cellStyles": { "type": "object", "description": "Optional custom color overrides for global chrome, Kasse, Info, and Login pages" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
@@ -197,6 +198,41 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "page", "targetKey", "summary", "authorUid", "authorName", "authorEmail", "savedAtIso", "snapshot", "createdAt"]
+    },
+    "ArchivDoc": {
+      "title": "ArchivDoc",
+      "description": "Auto-numbered PDF archive entry created from invoice photos captured in Nebenkosten, Kasse, or Archiv.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "archiveNumber": { "type": "string", "maxLength": 40, "pattern": "^[A-Z0-9_\\-]+$" },
+        "seq": { "type": "integer" },
+        "year": { "type": "integer" },
+        "source": { "type": "string", "enum": ["nebenkosten", "kasse", "archiv"], "maxLength": 20 },
+        "refId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "maxLength": 200 },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "imageDataUrl": { "type": "string", "maxLength": 750000 },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"], "maxLength": 32 },
+        "fileName": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["id", "archiveNumber", "seq", "year", "source", "refId", "label", "date", "imageDataUrl", "mimeType", "fileName", "createdAt", "createdBy"]
+    },
+    "MemberAvatar": {
+      "title": "MemberAvatar",
+      "description": "Small compressed profile avatar photo or preset icon chosen by a building member or admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "avatarDataUrl": { "type": "string", "maxLength": 180000 },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"], "maxLength": 32 },
+        "presetEmoji": { "type": "string", "maxLength": 16 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "updatedAt"]
     }
   },
   "firestore": {
@@ -251,6 +287,14 @@
     "/revisions/{revisionId}": {
       "schema": { "$ref": "#/entities/RevisionRecord" },
       "description": "Immutable admin-only revision history records with author, timestamp, summary, and restorable snapshot."
+    },
+    "/archivDocs/{docId}": {
+      "schema": { "$ref": "#/entities/ArchivDoc" },
+      "description": "Auto-numbered invoice archive entries convertible to downloadable A4 PDF files."
+    },
+    "/memberAvatars/{uid}": {
+      "schema": { "$ref": "#/entities/MemberAvatar" },
+      "description": "Small profile avatar photos or preset emojis for approved building members and admins."
     }
   }
 }
