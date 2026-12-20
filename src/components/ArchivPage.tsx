@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Download,
+  Droplets,
   Edit3,
   Eye,
   FileDown,
   FileText,
+  Flame,
   FolderArchive,
   Loader2,
   Palette,
@@ -14,14 +16,17 @@ import {
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   ArchivDoc,
   ArchivSource,
   BuildingConfig,
   CellStyleOverride,
+  MeterUnit,
 } from '../types/app';
 import type { Lang } from '../lib/i18n';
+import { getMeterReadingSummary } from '../lib/nebenkostenStats';
 import { compressReceiptImage } from '../lib/receipts';
 import {
   createArchivEntryFromDataUrl,
@@ -67,8 +72,18 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
   const de = lang === 'de';
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const meterCameraRefs = useRef<Record<'meter_gas' | 'meter_wasser' | 'meter_strom', HTMLInputElement | null>>({
+    meter_gas: null,
+    meter_wasser: null,
+    meter_strom: null,
+  });
+  const meterFileRefs = useRef<Record<'meter_gas' | 'meter_wasser' | 'meter_strom', HTMLInputElement | null>>({
+    meter_gas: null,
+    meter_wasser: null,
+    meter_strom: null,
+  });
 
-  const [sourceFilter, setSourceFilter] = useState<'all' | ArchivSource>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'meters' | ArchivSource>('all');
   const [yearFilter, setYearFilter] = useState<string>('all');
   const [searchText, setSearchText] = useState('');
 
@@ -76,7 +91,17 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
   const [newLabel, setNewLabel] = useState('');
   const [newDate, setNewDate] = useState(getTodayIso());
   const [uploading, setUploading] = useState(false);
+  const [uploadingMeter, setUploadingMeter] = useState<'meter_gas' | 'meter_wasser' | 'meter_strom' | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Per-meter draft inputs
+  const [meterInputs, setMeterInputs] = useState<
+    Record<'meter_gas' | 'meter_wasser' | 'meter_strom', { value: string; unit: MeterUnit; note: string; date: string }>
+  >({
+    meter_gas: { value: '', unit: 'kWh', note: '', date: getTodayIso() },
+    meter_wasser: { value: '', unit: 'm3', note: '', date: getTodayIso() },
+    meter_strom: { value: '', unit: 'kWh', note: '', date: getTodayIso() },
+  });
 
   // Per-item PDF actions
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -89,6 +114,8 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
   const [editingDoc, setEditingDoc] = useState<ArchivDoc | null>(null);
   const [editLabel, setEditLabel] = useState('');
   const [editDate, setEditDate] = useState('');
+  const [editMeterValue, setEditMeterValue] = useState('');
+  const [editMeterUnit, setEditMeterUnit] = useState<MeterUnit>('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -117,13 +144,29 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
     return Array.from(set).sort((a, b) => b - a);
   }, [entries, selectedYear]);
 
+  const isMeterSource = (src: ArchivSource): boolean =>
+    src === 'meter_gas' || src === 'meter_wasser' || src === 'meter_strom';
+
+  const meterSummaries = useMemo(
+    () => ({
+      meter_gas: getMeterReadingSummary(entries, 'meter_gas', selectedYear),
+      meter_wasser: getMeterReadingSummary(entries, 'meter_wasser', selectedYear),
+      meter_strom: getMeterReadingSummary(entries, 'meter_strom', selectedYear),
+    }),
+    [entries, selectedYear]
+  );
+
   const filtered = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return entries.filter((item) => {
-      if (sourceFilter !== 'all' && item.source !== sourceFilter) return false;
+      if (sourceFilter === 'meters') {
+        if (!isMeterSource(item.source)) return false;
+      } else if (sourceFilter !== 'all' && item.source !== sourceFilter) {
+        return false;
+      }
       if (yearFilter !== 'all' && String(item.year) !== yearFilter) return false;
       if (q) {
-        const hay = `${item.archiveNumber} ${item.label} ${item.date} ${item.source} ${item.fileName}`.toLowerCase();
+        const hay = `${item.archiveNumber} ${item.label} ${item.date} ${item.source} ${item.fileName} ${item.meterValue ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -143,11 +186,32 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
         cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
       };
     }
+    if (source === 'meter_gas') {
+      return {
+        label: de ? 'Gas-Zähler' : 'Gaz Sayacı',
+        cls: 'bg-orange-50 text-orange-900 border-orange-200',
+      };
+    }
+    if (source === 'meter_wasser') {
+      return {
+        label: de ? 'Wasserzähler' : 'Su Sayacı',
+        cls: 'bg-sky-50 text-sky-900 border-sky-200',
+      };
+    }
+    if (source === 'meter_strom') {
+      return {
+        label: de ? 'Stromzähler' : 'Elektrik Sayacı',
+        cls: 'bg-violet-50 text-violet-900 border-violet-200',
+      };
+    }
     return {
       label: de ? 'Archiv' : 'Arşiv',
       cls: 'bg-amber-50 text-amber-900 border-amber-200',
     };
   };
+
+  const formatMeterUnit = (unit?: MeterUnit): string =>
+    unit === 'm3' ? 'm³' : unit || '';
 
   useEffect(() => {
     let active = true;
@@ -268,6 +332,82 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
     }
   };
 
+  const handleCaptureMeterFile = async (
+    meterSource: 'meter_gas' | 'meter_wasser' | 'meter_strom',
+    file: File
+  ) => {
+    if (!isAdmin) return;
+    setUploadingMeter(meterSource);
+    setFeedback(null);
+    const cfg = meterInputs[meterSource];
+    const meterNameDe =
+      meterSource === 'meter_gas'
+        ? 'Gas-Zählerstand'
+        : meterSource === 'meter_wasser'
+          ? 'Wasser-Zählerstand'
+          : 'Treppenhaus Strom-Zählerstand';
+    const meterNameTr =
+      meterSource === 'meter_gas'
+        ? 'Gaz Sayacı'
+        : meterSource === 'meter_wasser'
+          ? 'Su Sayacı'
+          : 'Merdiven Elektrik Sayacı';
+    try {
+      const { dataUrl, mimeType } = await compressReceiptImage(file);
+      const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(cfg.date) ? cfg.date : getTodayIso();
+      const year = parseInt(dateStr.slice(0, 4), 10) || selectedYear;
+      const parsedVal =
+        cfg.value.trim() !== ''
+          ? parseFloat(cfg.value.replace(',', '.'))
+          : NaN;
+      const meterValue =
+        Number.isFinite(parsedVal) && parsedVal >= 0 && parsedVal <= 10000000
+          ? Math.round(parsedVal * 1000) / 1000
+          : undefined;
+      const unitPart =
+        meterValue !== undefined ? ` (${meterValue} ${formatMeterUnit(cfg.unit)})` : '';
+      const notePart = cfg.note.trim() ? ` – ${cfg.note.trim()}` : '';
+      const labelToUse = `${de ? meterNameDe : meterNameTr} ${dateStr}${unitPart}${notePart}`;
+
+      const created = await createArchivEntryFromDataUrl({
+        source: meterSource,
+        refId: `${meterSource}_${Date.now()}`,
+        label: labelToUse,
+        date: dateStr,
+        year,
+        meterValue,
+        meterUnit: cfg.unit,
+        dataUrl,
+        mimeType,
+        userId,
+      });
+
+      setMeterInputs((prev) => ({
+        ...prev,
+        [meterSource]: { ...prev[meterSource], value: '', note: '' },
+      }));
+      setFeedback({
+        ok: true,
+        text: de
+          ? `${meterNameDe} als Nachweis-PDF gespeichert: ${created.archiveNumber}`
+          : `${meterNameTr} kanıt PDF olarak kaydedildi: ${created.archiveNumber}`,
+      });
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : de
+              ? 'Zählerfoto konnte nicht gespeichert werden.'
+              : 'Sayaç fotoğrafı kaydedilemedi.',
+      });
+    } finally {
+      setUploadingMeter(null);
+    }
+  };
+
   const handleSaveEdit = async () => {
     if (!editingDoc) return;
     setSavingEdit(true);
@@ -276,10 +416,17 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
         ? editDate
         : editingDoc.date;
       const year = parseInt(cleanDate.slice(0, 4), 10) || editingDoc.year;
+      const parsedVal =
+        editMeterValue.trim() !== ''
+          ? parseFloat(editMeterValue.replace(',', '.'))
+          : NaN;
       await updateArchivDocMeta(editingDoc, {
         label: editLabel,
         date: cleanDate,
         year,
+        ...(Number.isFinite(parsedVal) && parsedVal >= 0
+          ? { meterValue: parsedVal, meterUnit: editMeterUnit }
+          : {}),
       });
       setEditingDoc(null);
       if (onRefresh) onRefresh();
@@ -474,6 +621,7 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
             {(
               [
                 { id: 'all', label: de ? 'Alle' : 'Tümü' },
+                { id: 'meters', label: de ? 'Zähler (3)' : 'Sayaçlar (3)' },
                 { id: 'nebenkosten', label: de ? 'Nebenkosten' : 'Yan Giderler' },
                 { id: 'kasse', label: de ? 'Kasse' : 'Kasa' },
                 { id: 'archiv', label: de ? 'Sonstige' : 'Diğer Arşiv' },
@@ -517,6 +665,304 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
               className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
             />
           </div>
+        </div>
+      </section>
+
+      {/* Dedicated 3-Part Meter Readings Section (Gas / Wasser / Treppenhaus Strom) */}
+      <section
+        aria-label={de ? 'Zählerstände Nachweis' : 'Sayaç Fotoğrafları'}
+        className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
+        style={getStyle('archiv:meters')}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">
+              {de
+                ? 'Zählerstände (Nachweis für nächstes Jahr)'
+                : 'Sayaç Fotoğrafları (Gelecek Yıl Tüketim Kanıtı)'}
+            </h2>
+            <p className="text-xs text-slate-500">
+              {de
+                ? 'Fotografieren Sie Gas-, Wasser- und Treppenhaus-Stromzähler getrennt. Jeder Stand wird automatisch als PDF archiviert und für die Nebenkosten-Statistik ausgewertet.'
+                : 'Gaz, su ve merdiven elektrik sayaçlarının fotoğrafını ayrı ayrı çekin. Her kayıt otomatik PDF olarak arşivlenir ve Nebenkosten istatistiklerine aktarılır.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSourceFilter(sourceFilter === 'meters' ? 'all' : 'meters')}
+            className="text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+          >
+            {sourceFilter === 'meters'
+              ? de
+                ? 'Alle Dokumente zeigen'
+                : 'Tüm belgeleri göster'
+              : de
+                ? 'Alle Zählerfotos filtern'
+                : 'Sayaç kayıtlarını filtrele'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          {(
+            [
+              {
+                key: 'meter_gas' as const,
+                title: de ? 'Gas-Zähler' : 'Gaz Sayacı',
+                subtitle: de ? 'Belkaw · Heizung & Gas' : 'Belkaw · Isınma & Gaz',
+                Icon: Flame,
+                accent: 'border-orange-200 bg-orange-50/40',
+                iconCls: 'bg-orange-100 text-orange-700',
+                btnCls: 'bg-orange-600 hover:bg-orange-700 text-white',
+                units: [
+                  { value: 'kWh' as MeterUnit, label: 'kWh' },
+                  { value: 'm3' as MeterUnit, label: 'm³' },
+                ],
+              },
+              {
+                key: 'meter_wasser' as const,
+                title: de ? 'Wasserzähler' : 'Su Sayacı',
+                subtitle: de ? 'Hauptwasser & Abwasser' : 'Ana Su & Atık Su',
+                Icon: Droplets,
+                accent: 'border-sky-200 bg-sky-50/40',
+                iconCls: 'bg-sky-100 text-sky-700',
+                btnCls: 'bg-sky-600 hover:bg-sky-700 text-white',
+                units: [{ value: 'm3' as MeterUnit, label: 'm³' }],
+              },
+              {
+                key: 'meter_strom' as const,
+                title: de ? 'Treppenhaus Strom' : 'Merdiven Elektriği',
+                subtitle: de ? 'Allgemeinstrom Zähler' : 'Ortak Alan Elektrik Sayacı',
+                Icon: Zap,
+                accent: 'border-violet-200 bg-violet-50/40',
+                iconCls: 'bg-violet-100 text-violet-700',
+                btnCls: 'bg-violet-600 hover:bg-violet-700 text-white',
+                units: [{ value: 'kWh' as MeterUnit, label: 'kWh' }],
+              },
+            ]
+          ).map((meter) => {
+            const summary = meterSummaries[meter.key];
+            const draft = meterInputs[meter.key];
+            const isUploadingThis = uploadingMeter === meter.key;
+            const MeterIcon = meter.Icon;
+            return (
+              <div
+                key={meter.key}
+                className={`rounded-xl border p-3.5 flex flex-col justify-between gap-3 ${meter.accent}`}
+              >
+                {/* Hidden per-meter camera & gallery inputs */}
+                <input
+                  ref={(el) => {
+                    meterCameraRefs.current[meter.key] = el;
+                  }}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleCaptureMeterFile(meter.key, f);
+                    e.target.value = '';
+                  }}
+                />
+                <input
+                  ref={(el) => {
+                    meterFileRefs.current[meter.key] = el;
+                  }}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleCaptureMeterFile(meter.key, f);
+                    e.target.value = '';
+                  }}
+                />
+
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${meter.iconCls}`}>
+                      <MeterIcon className="w-4.5 h-4.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-slate-900 leading-tight truncate">
+                        {meter.title}
+                      </h3>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {meter.subtitle}
+                      </p>
+                    </div>
+                    <span className="ml-auto text-[11px] font-mono-num font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
+                      {summary.allDocs.length}
+                    </span>
+                  </div>
+
+                  {/* Latest photo thumbnail preview */}
+                  {summary.latest ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewDoc(summary.latest)}
+                      className="relative w-full h-28 rounded-lg overflow-hidden border border-slate-200 bg-white group text-left"
+                    >
+                      <img
+                        src={summary.latest.imageDataUrl}
+                        alt={summary.latest.label}
+                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform"
+                      />
+                      <span className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded bg-slate-900/85 text-white text-[10px] font-mono-num font-semibold">
+                        {summary.latest.date}
+                        {typeof summary.latest.meterValue === 'number'
+                          ? ` · ${summary.latest.meterValue} ${formatMeterUnit(summary.latest.meterUnit)}`
+                          : ''}
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="w-full h-28 rounded-lg border border-dashed border-slate-300 bg-white/70 flex flex-col items-center justify-center text-slate-400 gap-1 text-xs">
+                      <Camera className="w-5 h-5" />
+                      <span>
+                        {de ? 'Noch kein Zählerfoto' : 'Henüz sayaç fotoğrafı yok'}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* YoY / Previous Reading Nachweis */}
+                  <div className="text-[11px] bg-white/80 border border-slate-200/80 rounded-lg px-2.5 py-1.5 space-y-0.5 text-slate-700 font-mono-num">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-sans text-slate-500">
+                        {de ? 'Letzter Stand:' : 'Son Okuma:'}
+                      </span>
+                      <span className="font-bold text-slate-900">
+                        {summary.latest && typeof summary.latest.meterValue === 'number'
+                          ? `${summary.latest.meterValue} ${formatMeterUnit(summary.latest.meterUnit)}`
+                          : summary.latest
+                            ? summary.latest.date
+                            : '—'}
+                      </span>
+                    </div>
+                    {summary.deltaFromPrevious !== null && summary.previousReading && (
+                      <div className="flex items-center justify-between gap-2 text-emerald-800">
+                        <span className="font-sans">
+                          {de ? 'Verbrauch (Δ):' : 'Tüketim Farkı (Δ):'}
+                        </span>
+                        <span className="font-bold">
+                          +{summary.deltaFromPrevious}{' '}
+                          {formatMeterUnit(summary.latest?.meterUnit || summary.previousReading.meterUnit)}
+                        </span>
+                      </div>
+                    )}
+                    {summary.previousYearLatest && (
+                      <div className="flex items-center justify-between gap-2 text-slate-500">
+                        <span className="font-sans">
+                          {de ? `Vorjahr (${summary.previousYearLatest.year}):` : `Önceki yıl (${summary.previousYearLatest.year}):`}
+                        </span>
+                        <span>
+                          {typeof summary.previousYearLatest.meterValue === 'number'
+                            ? `${summary.previousYearLatest.meterValue} ${formatMeterUnit(summary.previousYearLatest.meterUnit)}`
+                            : summary.previousYearLatest.date}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Admin capture inputs */}
+                {isAdmin && (
+                  <div className="space-y-2 pt-1 border-t border-slate-200/70">
+                    <div className="grid grid-cols-[1fr_72px] gap-1.5">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        value={draft.value}
+                        onChange={(e) =>
+                          setMeterInputs((prev) => ({
+                            ...prev,
+                            [meter.key]: { ...prev[meter.key], value: e.target.value },
+                          }))
+                        }
+                        placeholder={de ? 'Zählerstand (opt.)' : 'Sayaç değeri (ops.)'}
+                        aria-label={`${meter.title} ${de ? 'Zählerstand' : 'Sayaç değeri'}`}
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900 font-mono-num"
+                      />
+                      <select
+                        value={draft.unit}
+                        onChange={(e) =>
+                          setMeterInputs((prev) => ({
+                            ...prev,
+                            [meter.key]: {
+                              ...prev[meter.key],
+                              unit: e.target.value as MeterUnit,
+                            },
+                          }))
+                        }
+                        aria-label={`${meter.title} ${de ? 'Einheit' : 'Birim'}`}
+                        className="px-1.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900 font-semibold"
+                      >
+                        {meter.units.map((u) => (
+                          <option key={u.value} value={u.value}>
+                            {u.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        type="date"
+                        value={draft.date}
+                        onChange={(e) =>
+                          setMeterInputs((prev) => ({
+                            ...prev,
+                            [meter.key]: { ...prev[meter.key], date: e.target.value },
+                          }))
+                        }
+                        aria-label={`${meter.title} ${de ? 'Datum' : 'Tarih'}`}
+                        className="px-2 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-white text-slate-900 font-mono-num"
+                      />
+                      <input
+                        type="text"
+                        value={draft.note}
+                        onChange={(e) =>
+                          setMeterInputs((prev) => ({
+                            ...prev,
+                            [meter.key]: { ...prev[meter.key], note: e.target.value },
+                          }))
+                        }
+                        placeholder={de ? 'Notiz (opt.)' : 'Not (ops.)'}
+                        aria-label={`${meter.title} ${de ? 'Notiz' : 'Not'}`}
+                        className="px-2 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-white text-slate-900"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isUploadingThis || uploading}
+                        onClick={() => meterCameraRefs.current[meter.key]?.click()}
+                        className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg disabled:opacity-50 ${meter.btnCls}`}
+                      >
+                        {isUploadingThis ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Camera className="w-3.5 h-3.5" />
+                        )}
+                        {de ? 'Foto' : 'Çek'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isUploadingThis || uploading}
+                        onClick={() => meterFileRefs.current[meter.key]?.click()}
+                        className="inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs font-semibold rounded-lg bg-white border border-slate-300 text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+                        title={de ? 'Datei wählen' : 'Galeriden seç'}
+                        aria-label={`${meter.title} ${de ? 'Datei wählen' : 'Galeriden seç'}`}
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       </section>
 
@@ -577,6 +1023,12 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                       <h3 className="text-sm font-bold text-slate-900 break-words leading-snug">
                         {item.label}
                       </h3>
+                      {typeof item.meterValue === 'number' && (
+                        <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] font-mono-num font-bold text-slate-800">
+                          {de ? 'Stand:' : 'Değer:'} {item.meterValue}{' '}
+                          {formatMeterUnit(item.meterUnit)}
+                        </div>
+                      )}
                       <p className="text-[10px] text-slate-400 truncate font-mono-num">
                         {item.fileName}
                       </p>
@@ -613,6 +1065,12 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                                 setEditingDoc(item);
                                 setEditLabel(item.label);
                                 setEditDate(item.date);
+                                setEditMeterValue(
+                                  typeof item.meterValue === 'number'
+                                    ? String(item.meterValue)
+                                    : ''
+                                );
+                                setEditMeterUnit(item.meterUnit || '');
                               }}
                               className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
                               title={de ? 'Bearbeiten' : 'Düzenle'}
@@ -777,6 +1235,37 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
+            {isMeterSource(editingDoc.source) && (
+              <div className="grid grid-cols-[1fr_96px] gap-2">
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    {de ? 'Zählerstand' : 'Sayaç Değeri'}
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    value={editMeterValue}
+                    onChange={(e) => setEditMeterValue(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+                  />
+                </label>
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    {de ? 'Einheit' : 'Birim'}
+                  </span>
+                  <select
+                    value={editMeterUnit}
+                    onChange={(e) => setEditMeterUnit(e.target.value as MeterUnit)}
+                    className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="kWh">kWh</option>
+                    <option value="m3">m³</option>
+                    <option value="">—</option>
+                  </select>
+                </label>
+              </div>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"

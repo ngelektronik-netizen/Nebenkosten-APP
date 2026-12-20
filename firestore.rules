@@ -56,7 +56,7 @@ service cloud.firestore {
 
     function isValidNebenkostenYear(data) {
       return data.keys().hasAll(['year', 'monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'cellStyles', 'updatedAt', 'updatedBy']) &&
-        data.keys().hasOnly(['year', 'monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'quarterlySettlementModes', 'cellStyles', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['year', 'monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'quarterlySettlementModes', 'consumptionMetrics', 'cellStyles', 'updatedAt', 'updatedBy']) &&
         data.year is int && data.year >= 2000 && data.year <= 2100 &&
         data.monthlyItems is list && data.monthlyItems.size() <= 30 &&
         (data.monthlyItems.size() == 0 || data.monthlyItems[0] is map) &&
@@ -67,6 +67,7 @@ service cloud.firestore {
         data.settlementItems is list && data.settlementItems.size() <= 30 &&
         (data.settlementItems.size() == 0 || data.settlementItems[0] is map) &&
         (!('quarterlySettlementModes' in data) || (data.quarterlySettlementModes is map && data.quarterlySettlementModes.size() <= 10)) &&
+        (!('consumptionMetrics' in data) || (data.consumptionMetrics is map && data.consumptionMetrics.size() <= 10)) &&
         data.cellStyles is map && data.cellStyles.size() <= 300 &&
         data.updatedAt is timestamp &&
         isValidId(data.updatedBy);
@@ -208,16 +209,18 @@ service cloud.firestore {
 
     function isValidArchivDoc(data) {
       return data.keys().hasAll(['id', 'archiveNumber', 'seq', 'year', 'source', 'refId', 'label', 'date', 'imageDataUrl', 'mimeType', 'fileName', 'createdAt', 'createdBy']) &&
-        data.keys().hasOnly(['id', 'archiveNumber', 'seq', 'year', 'source', 'refId', 'receiptId', 'label', 'date', 'imageDataUrl', 'mimeType', 'fileName', 'createdAt', 'createdBy']) &&
+        data.keys().hasOnly(['id', 'archiveNumber', 'seq', 'year', 'source', 'refId', 'receiptId', 'label', 'date', 'meterValue', 'meterUnit', 'imageDataUrl', 'mimeType', 'fileName', 'createdAt', 'createdBy']) &&
         isValidId(data.id) &&
         data.archiveNumber is string && data.archiveNumber.size() >= 3 && data.archiveNumber.size() <= 40 && data.archiveNumber.matches('^[A-Z0-9_\\-]+$') &&
         data.seq is int && data.seq >= 1 && data.seq <= 1000000 &&
         data.year is int && data.year >= 2000 && data.year <= 2100 &&
-        data.source is string && data.source in ['nebenkosten', 'kasse', 'archiv'] &&
+        data.source is string && data.source in ['nebenkosten', 'kasse', 'archiv', 'meter_gas', 'meter_wasser', 'meter_strom'] &&
         isValidId(data.refId) &&
         (!('receiptId' in data) || data.receiptId == '' || isValidId(data.receiptId)) &&
         data.label is string && data.label.size() <= 200 &&
         data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        (!('meterValue' in data) || ((data.meterValue is int || data.meterValue is float) && data.meterValue >= 0 && data.meterValue <= 10000000)) &&
+        (!('meterUnit' in data) || (data.meterUnit is string && data.meterUnit in ['kWh', 'm3', ''])) &&
         data.imageDataUrl is string && data.imageDataUrl.size() >= 30 && data.imageDataUrl.size() <= 750000 &&
         data.imageDataUrl.split(',')[0] in ['data:image/jpeg;base64', 'data:image/png;base64', 'data:image/webp;base64'] &&
         data.mimeType is string && data.mimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
@@ -259,7 +262,7 @@ service cloud.firestore {
       allow update: if isAdmin() && isValidId(yearId) && isValidNebenkostenYear(incoming()) &&
         incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time &&
         incoming().year == existing().year &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'quarterlySettlementModes', 'cellStyles', 'updatedAt', 'updatedBy']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['monthlyItems', 'quarterlyItems', 'settlementMode', 'settlementPersonOverrides', 'settlementItems', 'quarterlySettlementModes', 'consumptionMetrics', 'cellStyles', 'updatedAt', 'updatedBy']);
       allow delete: if isAdmin() && isValidId(yearId);
     }
 
@@ -456,7 +459,7 @@ service cloud.firestore {
         incoming().seq == existing().seq &&
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['label', 'date', 'year', 'source', 'imageDataUrl', 'mimeType', 'fileName']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['label', 'date', 'year', 'source', 'meterValue', 'meterUnit', 'imageDataUrl', 'mimeType', 'fileName']);
       allow delete: if isAdmin() && isValidId(docId);
     }
 

@@ -45,6 +45,13 @@ export interface CellStyleOverride {
 
 export type SettlementMode = 'guthaben' | 'nachzahlung';
 
+export interface ConsumptionMetrics {
+  gasKwh?: number;
+  wasserM3?: number;
+  abwasserM3?: number;
+  stromKwh?: number;
+}
+
 export interface NebenkostenYearData {
   year: number;
   monthlyItems: CostLineItem[];
@@ -53,6 +60,7 @@ export interface NebenkostenYearData {
   settlementPersonOverrides: Record<string, number>;
   settlementItems: CostLineItem[];
   quarterlySettlementModes?: Record<string, SettlementMode>;
+  consumptionMetrics?: ConsumptionMetrics;
   cellStyles: Record<string, CellStyleOverride>;
 }
 
@@ -187,7 +195,15 @@ export interface ReceiptDoc {
   createdBy: string;
 }
 
-export type ArchivSource = 'nebenkosten' | 'kasse' | 'archiv';
+export type ArchivSource =
+  | 'nebenkosten'
+  | 'kasse'
+  | 'archiv'
+  | 'meter_gas'
+  | 'meter_wasser'
+  | 'meter_strom';
+
+export type MeterUnit = 'kWh' | 'm3' | '';
 
 export interface ArchivDoc {
   id: string;
@@ -199,6 +215,8 @@ export interface ArchivDoc {
   receiptId?: string;
   label: string;
   date: string; // YYYY-MM-DD
+  meterValue?: number;
+  meterUnit?: MeterUnit;
   imageDataUrl: string;
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   fileName: string;

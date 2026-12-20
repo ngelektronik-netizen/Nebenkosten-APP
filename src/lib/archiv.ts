@@ -12,7 +12,7 @@ import {
 } from 'firebase/firestore';
 import { jsPDF } from 'jspdf';
 import { db, OperationType, handleFirestoreError } from './firebase';
-import type { ArchivDoc, ArchivSource } from '../types/app';
+import type { ArchivDoc, ArchivSource, MeterUnit } from '../types/app';
 
 function todayIso(): string {
   const d = new Date();
@@ -29,9 +29,12 @@ function sanitizeFileName(name: string): string {
     .slice(0, 140);
 }
 
-function sourceDisplayLabel(source: ArchivSource): string {
+export function sourceDisplayLabel(source: ArchivSource): string {
   if (source === 'nebenkosten') return 'Nebenkosten';
   if (source === 'kasse') return 'Kasse';
+  if (source === 'meter_gas') return 'Zähler: Gas';
+  if (source === 'meter_wasser') return 'Zähler: Wasser';
+  if (source === 'meter_strom') return 'Zähler: Treppenhaus Strom';
   return 'Archiv / Sonstiges';
 }
 
@@ -64,6 +67,8 @@ export async function createArchivEntryFromDataUrl(params: {
   label: string;
   date?: string;
   year?: number;
+  meterValue?: number;
+  meterUnit?: MeterUnit;
   dataUrl: string;
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   userId: string;
@@ -88,6 +93,17 @@ export async function createArchivEntryFromDataUrl(params: {
       : undefined;
   const cleanLabel = (params.label || `Rechnung ${archiveNumber}`).trim().slice(0, 200);
   const fileName = sanitizeFileName(`${archiveNumber}_${cleanLabel}.pdf`);
+  const validMeterValue =
+    typeof params.meterValue === 'number' &&
+    Number.isFinite(params.meterValue) &&
+    params.meterValue >= 0 &&
+    params.meterValue <= 10000000
+      ? Math.round(params.meterValue * 1000) / 1000
+      : undefined;
+  const validMeterUnit: MeterUnit | undefined =
+    params.meterUnit === 'kWh' || params.meterUnit === 'm3' || params.meterUnit === ''
+      ? params.meterUnit
+      : undefined;
 
   const entry: ArchivDoc = {
     id,
@@ -99,6 +115,8 @@ export async function createArchivEntryFromDataUrl(params: {
     ...(safeReceiptId ? { receiptId: safeReceiptId } : {}),
     label: cleanLabel,
     date: dateStr,
+    ...(validMeterValue !== undefined ? { meterValue: validMeterValue } : {}),
+    ...(validMeterUnit !== undefined ? { meterUnit: validMeterUnit } : {}),
     imageDataUrl: params.dataUrl,
     mimeType: params.mimeType,
     fileName,
@@ -118,18 +136,40 @@ export async function createArchivEntryFromDataUrl(params: {
 
 export async function updateArchivDocMeta(
   entry: ArchivDoc,
-  updates: { label: string; date: string; year: number }
+  updates: {
+    label: string;
+    date: string;
+    year: number;
+    meterValue?: number;
+    meterUnit?: MeterUnit;
+  }
 ): Promise<void> {
   const cleanLabel = updates.label.trim().slice(0, 200) || entry.archiveNumber;
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(updates.date) ? updates.date : entry.date;
   const fileName = sanitizeFileName(`${entry.archiveNumber}_${cleanLabel}.pdf`);
+  const payload: Record<string, unknown> = {
+    label: cleanLabel,
+    date: cleanDate,
+    year: updates.year,
+    fileName,
+  };
+  if (
+    typeof updates.meterValue === 'number' &&
+    Number.isFinite(updates.meterValue) &&
+    updates.meterValue >= 0 &&
+    updates.meterValue <= 10000000
+  ) {
+    payload.meterValue = Math.round(updates.meterValue * 1000) / 1000;
+  }
+  if (
+    updates.meterUnit === 'kWh' ||
+    updates.meterUnit === 'm3' ||
+    updates.meterUnit === ''
+  ) {
+    payload.meterUnit = updates.meterUnit;
+  }
   try {
-    await updateDoc(doc(db, 'archivDocs', entry.id), {
-      label: cleanLabel,
-      date: cleanDate,
-      year: updates.year,
-      fileName,
-    });
+    await updateDoc(doc(db, 'archivDocs', entry.id), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `archivDocs/${entry.id}`);
   }
@@ -178,8 +218,12 @@ async function addArchivPageToPdf(pdf: jsPDF, entry: ArchivDoc, buildingAddress:
 
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(9);
+  const meterSuffix =
+    typeof entry.meterValue === 'number'
+      ? `  |  Stand: ${entry.meterValue} ${entry.meterUnit === 'm3' ? 'm³' : entry.meterUnit || ''}`.trimEnd()
+      : '';
   pdf.text(
-    `${buildingAddress}  |  ${sourceDisplayLabel(entry.source)}  |  Datum: ${entry.date}`,
+    `${buildingAddress}  |  ${sourceDisplayLabel(entry.source)}  |  Datum: ${entry.date}${meterSuffix}`,
     margin + 4,
     margin + 15.5
   );

@@ -264,6 +264,9 @@ export default function App() {
   }));
   const [previousYearData, setPreviousYearData] =
     useState<NebenkostenYearData | null>(null);
+  const [allYearsNebenkostenData, setAllYearsNebenkostenData] = useState<
+    NebenkostenYearData[]
+  >([]);
   const [calendarData, setCalendarData] = useState<WasteCalendarYearData>(() =>
     createDefaultWasteCalendarYear(2026)
   );
@@ -658,12 +661,19 @@ export default function App() {
         const set = new Set<number>(
           DEFAULT_YEARS.filter((yr) => !deletedSet.has(yr))
         );
+        const collectedYearsData: NebenkostenYearData[] = [];
         snap.docs.forEach((d) => {
           const num = parseInt(d.id, 10);
           if (Number.isFinite(num) && num >= 2020 && num <= 2100 && !deletedSet.has(num)) {
             set.add(num);
+            const raw = d.data() as NebenkostenYearData;
+            if (raw && typeof raw.year === 'number') {
+              collectedYearsData.push(raw);
+            }
           }
         });
+        collectedYearsData.sort((a, b) => a.year - b.year);
+        setAllYearsNebenkostenData(collectedYearsData);
         const sorted = Array.from(set).sort((a, b) => a - b);
         if (sorted.length > 0) {
           setAvailableYears(sorted);
@@ -1302,12 +1312,19 @@ export default function App() {
 
       const deletedSet = new Set<number>(nextDeletedYears);
       const yearSet = new Set<number>(DEFAULT_YEARS.filter((yr) => !deletedSet.has(yr)));
+      const collectedYearsData: NebenkostenYearData[] = [];
       yearsSnap.docs.forEach((d) => {
         const num = parseInt(d.id, 10);
         if (Number.isFinite(num) && num >= 2020 && num <= 2100 && !deletedSet.has(num)) {
           yearSet.add(num);
+          const raw = d.data() as NebenkostenYearData;
+          if (raw && typeof raw.year === 'number') {
+            collectedYearsData.push(raw);
+          }
         }
       });
+      collectedYearsData.sort((a, b) => a.year - b.year);
+      setAllYearsNebenkostenData(collectedYearsData);
       const sortedYears = Array.from(yearSet).sort((a, b) => a - b);
       if (sortedYears.length > 0) {
         setAvailableYears(sortedYears);
@@ -1686,6 +1703,11 @@ export default function App() {
         setEditingBlanko(false);
         setSelectedYear(snapYear.year);
         setYearData(snapYear);
+        setAllYearsNebenkostenData((prev) => {
+          const map = new Map<number, NebenkostenYearData>(prev.map((y) => [y.year, y]));
+          map.set(snapYear.year, snapYear);
+          return Array.from(map.values()).sort((a, b) => a.year - b.year);
+        });
         await setDoc(doc(db, 'nebenkostenYears', String(snapYear.year)), {
           year: snapYear.year,
           monthlyItems: snapYear.monthlyItems || [],
@@ -1695,6 +1717,9 @@ export default function App() {
           settlementItems: snapYear.settlementItems || [],
           ...(snapYear.quarterlySettlementModes
             ? { quarterlySettlementModes: snapYear.quarterlySettlementModes }
+            : {}),
+          ...(snapYear.consumptionMetrics
+            ? { consumptionMetrics: snapYear.consumptionMetrics }
             : {}),
           cellStyles: snapYear.cellStyles || {},
           updatedAt: serverTimestamp(),
@@ -2136,6 +2161,11 @@ export default function App() {
 
     pushUndoSnapshot();
     setYearData(next);
+    setAllYearsNebenkostenData((prev) => {
+      const map = new Map<number, NebenkostenYearData>(prev.map((y) => [y.year, y]));
+      map.set(next.year, next);
+      return Array.from(map.values()).sort((a, b) => a.year - b.year);
+    });
     const yearKey = String(next.year);
     try {
       await setDoc(doc(db, 'nebenkostenYears', yearKey), {
@@ -2147,6 +2177,9 @@ export default function App() {
         settlementItems: next.settlementItems,
         ...(next.quarterlySettlementModes
           ? { quarterlySettlementModes: next.quarterlySettlementModes }
+          : {}),
+        ...(next.consumptionMetrics
+          ? { consumptionMetrics: next.consumptionMetrics }
           : {}),
         cellStyles: next.cellStyles,
         updatedAt: serverTimestamp(),
@@ -2294,6 +2327,9 @@ export default function App() {
         settlementItems: snap.yearData.settlementItems,
         ...(snap.yearData.quarterlySettlementModes
           ? { quarterlySettlementModes: snap.yearData.quarterlySettlementModes }
+          : {}),
+        ...(snap.yearData.consumptionMetrics
+          ? { consumptionMetrics: snap.yearData.consumptionMetrics }
           : {}),
         cellStyles: snap.yearData.cellStyles,
         updatedAt: serverTimestamp(),
@@ -2463,6 +2499,7 @@ export default function App() {
     await handleSaveBuilding({ ...building, deletedYears: nextDeleted });
 
     setAvailableYears(remaining);
+    setAllYearsNebenkostenData((prev) => prev.filter((y) => y.year !== targetYear));
     if (selectedYear === targetYear) {
       const nearest = remaining[remaining.length - 1];
       setSelectedYear(nearest);
@@ -3865,10 +3902,10 @@ export default function App() {
           </div>
         )}
 
-        {/* Excel-Style Registerkarte 6-Tab Bar — Active tab rises & scales slightly */}
+        {/* Excel-Style Registerkarte 6-Tab Bar — Desktop/Tablet only (mobile uses fixed bottom bar) */}
         <nav
           aria-label="Ana Menü"
-          className="w-full border-t border-slate-200 bg-slate-200/80 pt-1.5"
+          className="hidden md:block w-full border-t border-slate-200 bg-slate-200/80 pt-1.5"
           style={getAppStyle('app:nav')}
         >
           <div className="max-w-7xl mx-auto px-1 sm:px-6 grid grid-cols-6 sm:flex sm:items-end gap-0.5 sm:gap-1.5">
@@ -4170,6 +4207,8 @@ export default function App() {
                 ? (key, label) => setGlobalColorTarget({ key, label })
                 : undefined
             }
+            allYearsData={allYearsNebenkostenData}
+            archivDocs={archivDocs}
           />
         ) : activeTab === 'waste' ? (
           <WasteCalendarPage

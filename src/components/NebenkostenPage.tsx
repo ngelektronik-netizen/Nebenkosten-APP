@@ -18,8 +18,10 @@ import {
 import type {
   AnalyzedInvoiceResult,
   Apartment,
+  ArchivDoc,
   BuildingConfig,
   CellStyleOverride,
+  ConsumptionMetrics,
   CostLineItem,
   DistributionKey,
   NebenkostenYearData,
@@ -38,6 +40,7 @@ import { deleteReceiptPhoto, uploadReceiptPhoto } from '../lib/receipts';
 import { ColorPopover, type ColorScope } from './ColorPopover';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
 import { RechnungScannerModal } from './RechnungScannerModal';
+import { NebenkostenStatsSection } from './NebenkostenStatsSection';
 
 interface NebenkostenPageProps {
   lang: Lang;
@@ -66,6 +69,8 @@ interface NebenkostenPageProps {
   appCellStyles?: Record<string, CellStyleOverride>;
   globalPaletteOpen?: boolean;
   onPickAppColor?: (key: string, label: string) => void;
+  allYearsData?: NebenkostenYearData[];
+  archivDocs?: ArchivDoc[];
 }
 
 type SectionKey =
@@ -120,6 +125,8 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
   appCellStyles = {},
   globalPaletteOpen = false,
   onPickAppColor,
+  allYearsData = [],
+  archivDocs = [],
 }) => {
   const t = useT(lang);
   const [savingBlanko, setSavingBlanko] = useState(false);
@@ -3188,6 +3195,28 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
           );
         })()}
       </section>
+
+      {!isBlanko && (
+        <NebenkostenStatsSection
+          lang={lang}
+          isAdmin={isAdmin}
+          building={building}
+          currentYearData={yearData}
+          allYearsData={allYearsData}
+          archivDocs={archivDocs}
+          selectedYear={selectedYear}
+          onSaveConsumptionMetrics={
+            isAdmin
+              ? async (metrics: ConsumptionMetrics) => {
+                  await onSaveYearData({
+                    ...yearData,
+                    consumptionMetrics: metrics,
+                  });
+                }
+              : undefined
+          }
+        />
+      )}
 
       {/* Modals */}
       {activeColorTarget && (() => {
