@@ -2,8 +2,52 @@ import type {
   Apartment,
   CostLineItem,
   DistributionKey,
+  NebenkostenYearData,
   SettlementMode,
 } from '../types/app';
+
+export function resolveYearApartments(
+  apartments: Apartment[],
+  yearData?: Pick<NebenkostenYearData, 'personCounts'> | null
+): Apartment[] {
+  const overrides = yearData?.personCounts;
+  if (!overrides) return apartments;
+  return apartments.map((apt) => {
+    const val = overrides[apt.id];
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+      return { ...apt, persons: val };
+    }
+    return apt;
+  });
+}
+
+export function extractPersonCountsMap(apartments: Apartment[]): Record<string, number> {
+  const map: Record<string, number> = {};
+  for (const apt of apartments) {
+    map[apt.id] = Math.max(0, Math.round(apt.persons || 0));
+  }
+  return map;
+}
+
+export function moveApartmentOrder(
+  apartments: Apartment[],
+  fromIndex: number,
+  toIndex: number
+): Apartment[] {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= apartments.length ||
+    toIndex >= apartments.length ||
+    fromIndex === toIndex
+  ) {
+    return apartments;
+  }
+  const next = [...apartments];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
 
 export function formatEur(value: number): string {
   return new Intl.NumberFormat('de-DE', {

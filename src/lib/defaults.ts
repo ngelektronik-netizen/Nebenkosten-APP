@@ -10,6 +10,14 @@ export const DEFAULT_BUILDING_CONFIG: BuildingConfig = {
   activeYear: 2026,
   apartments: [
     {
+      id: 'emre',
+      name: 'Emre',
+      sqm: 66.25,
+      persons: 3,
+      units: 1,
+      accentColor: '#b45309',
+    },
+    {
       id: 'nihat',
       name: 'Nihat',
       sqm: 66.25,
@@ -24,14 +32,6 @@ export const DEFAULT_BUILDING_CONFIG: BuildingConfig = {
       persons: 5,
       units: 1,
       accentColor: '#047857',
-    },
-    {
-      id: 'emre',
-      name: 'Emre',
-      sqm: 66.25,
-      persons: 3,
-      units: 1,
-      accentColor: '#b45309',
     },
   ],
   providers: [

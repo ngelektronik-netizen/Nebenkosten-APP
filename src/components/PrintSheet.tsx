@@ -17,7 +17,17 @@ import {
   formatEur,
   formatNumber,
   formatSignedEur,
+  getDistributionLabel,
+  resolveYearApartments,
 } from '../lib/calculations';
+import {
+  buildDefaultQuarterlySettlementItems,
+  computeAufteilungInfo,
+  computeQuarterlyAufteilungTable,
+  formatDatumBis,
+  getSummaryDueDate,
+  round2,
+} from '../lib/nebenkostenLayout';
 import { type Lang, localizeCostLabel, useT } from '../lib/i18n';
 import {
   MONTH_NAMES_DE,
@@ -112,7 +122,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoScreenshot]);
 
-  const apartments = building.apartments;
+  const apartments = resolveYearApartments(building.apartments, yearData);
   const totalSqm = apartments.reduce((s, a) => s + a.sqm, 0);
   const totalPersons = apartments.reduce((s, a) => s + a.persons, 0);
 
@@ -121,6 +131,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
       if (previousYearData) {
         acc[apt.id] =
           previousYearData.settlementPersonOverrides[apt.id] ??
+          previousYearData.personCounts?.[apt.id] ??
           yearData.settlementPersonOverrides[apt.id] ??
           apt.persons;
       } else {
@@ -146,6 +157,26 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
       defaultSettlementMode: yearData.settlementMode,
     }
   );
+  const effectiveQuarterlySettlementItems: CostLineItem[] =
+    yearData.quarterlySettlementItems !== undefined
+      ? yearData.quarterlySettlementItems
+      : buildDefaultQuarterlySettlementItems(
+          yearData.quarterlyItems,
+          yearData.quarterlySettlementModes?.q1 ?? yearData.settlementMode
+        );
+  const quarterlySettlementCalc = computeCostTable(
+    effectiveQuarterlySettlementItems,
+    apartments,
+    settlementPersonsMap,
+    {
+      signedSettlement: true,
+      defaultSettlementMode: yearData.settlementMode,
+    }
+  );
+  const getSectionHeading = (sectionId: string, fallback: string) => {
+    const custom = yearData.sectionTitles?.[sectionId]?.title?.trim();
+    return custom || fallback;
+  };
 
   const getStyle = (
     key: string,
@@ -227,14 +258,45 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
   };
 
   const renderPrintTable = (
-    section: 'monthly' | 'quarterly' | 'settlement',
-    title: string,
+    section: 'monthly' | 'quarterly' | 'settlement' | 'quarterlySettlement',
+    defaultTitle: string,
     calc: ReturnType<typeof computeCostTable>,
     showAnnual: boolean,
     personMap?: Record<string, number>,
     totalP?: number
   ) => {
+    const title = getSectionHeading(section, defaultTitle);
+    const isSettlementSection =
+      section === 'settlement' || section === 'quarterlySettlement';
+    const showAufteilungColumn =
+      section === 'quarterly' || section === 'quarterlySettlement';
+    const isQuarterlySection = section === 'quarterly';
+    const showDueDateColumn = section === 'quarterly';
     const bStyle = getBorderStyle(section);
+    const quarterlyAufteilungCalc = isQuarterlySection
+      ? computeQuarterlyAufteilungTable(
+          calc.rows.map((r) => r.item),
+          apartments,
+          { personOverrides: personMap, lang }
+        )
+      : null;
+    const summaryDueDate = showDueDateColumn
+      ? getSummaryDueDate(calc.rows.map((r) => r.item))
+      : '';
+    const aufteilungTotal = quarterlyAufteilungCalc
+      ? quarterlyAufteilungCalc.totalAufteilung
+      : showAufteilungColumn
+        ? round2(
+            calc.rows.reduce((sum, r) => {
+              const info = computeAufteilungInfo(r.item, apartments, {
+                signedAmount: isSettlementSection ? r.signedAmount : r.item.amount,
+                personOverrides: personMap,
+                lang,
+              });
+              return sum + info.value;
+            }, 0)
+          )
+        : 0;
     return (
       <div
         className="border border-slate-300 rounded-lg overflow-hidden print-avoid-break"
@@ -263,18 +325,45 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                 className="text-left px-3 py-1.5 border-r border-slate-300"
                 style={{ ...getStyle(`cell:${section}:th:item`), ...bStyle }}
               >
-                {t.itemNameLabel}
+                {showAufteilungColumn
+                  ? de
+                    ? 'Art'
+                    : 'Tür'
+                  : t.itemNameLabel}
               </th>
+              {showAufteilungColumn && (
+                <th
+                  className="text-left px-3 py-1.5 border-r border-slate-300 whitespace-nowrap"
+                  style={{ ...getStyle(`cell:${section}:th:dist`), ...bStyle }}
+                >
+                  {t.colDistribution}
+                </th>
+              )}
               <th
-                className="text-right px-3 py-1.5 border-r border-slate-300"
+                className="text-right px-3 py-1.5 border-r border-slate-300 whitespace-nowrap"
                 style={{ ...getStyle(`cell:${section}:th:total`), ...bStyle }}
               >
-                {t.total}
+                {showAufteilungColumn ? t.colTotalAmount : t.total}
               </th>
-              {apartments.map((apt) => (
+              {showAufteilungColumn && (
+                <th
+                  className="text-right px-3 py-1.5 border-r border-slate-300 whitespace-nowrap"
+                  style={{ ...getStyle(`cell:${section}:th:aufteilung`), ...bStyle }}
+                >
+                  <div>Aufteilung €</div>
+                  <div className="text-[10px] font-normal opacity-75">
+                    {de ? 'Standard ÷ 4' : 'Varsayılan ÷ 4'}
+                  </div>
+                </th>
+              )}
+              {apartments.map((apt, aptIdx) => (
                 <th
                   key={apt.id}
-                  className="text-right px-3 py-1.5 border-r border-slate-300"
+                  className={`text-right px-3 py-1.5 ${
+                    showAnnual || showDueDateColumn || aptIdx < apartments.length - 1
+                      ? 'border-r border-slate-300'
+                      : ''
+                  }`}
                   style={{
                     ...getStyle(`cell:${section}:th:${apt.id}`),
                     ...bStyle,
@@ -302,13 +391,21 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                   </div>
                 </th>
               )}
+              {showDueDateColumn && (
+                <th
+                  className="text-center px-3 py-1.5 whitespace-nowrap"
+                  style={{ ...getStyle(`cell:${section}:th:dueDate`), ...bStyle }}
+                >
+                  zum Datum
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
             {calc.rows.map(({ item, shares, annualTotal, settlementType, signedAmount }) => {
               const provider =
                 section === 'monthly' ? findProviderForItem(item) : undefined;
-              const isSettlement = section === 'settlement';
+              const isSettlement = isSettlementSection;
               const rowMode: SettlementMode =
                 settlementType ?? yearData.settlementMode;
               return (
@@ -352,6 +449,17 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                       </div>
                     )}
                   </td>
+                  {showAufteilungColumn && (
+                    <td
+                      className="px-3 py-1.5 border-r border-slate-200 whitespace-nowrap text-[11px]"
+                      style={{
+                        ...getStyle(`cell:${section}:${item.id}:dist`),
+                        ...bStyle,
+                      }}
+                    >
+                      {getDistributionLabel(item.distributionKey, lang)}
+                    </td>
+                  )}
                   <td
                     className={`px-3 py-1.5 text-right font-mono-num border-r border-slate-200 ${
                       isSettlement
@@ -369,26 +477,70 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                       ? formatSignedEur(signedAmount)
                       : formatEur(item.amount)}
                   </td>
-                  {apartments.map((apt) => (
-                    <td
-                      key={apt.id}
-                      className={`px-3 py-1.5 text-right font-mono-num border-r border-slate-200 ${
-                        isSettlement
-                          ? rowMode === 'guthaben'
-                            ? 'text-emerald-700'
-                            : 'text-rose-700'
-                          : ''
-                      }`}
-                      style={{
-                        ...getStyle(`cell:${section}:${item.id}:${apt.id}`),
-                        ...bStyle,
-                      }}
-                    >
-                      {isSettlement
-                        ? formatSignedEur(shares[apt.id] ?? 0)
-                        : formatEur(shares[apt.id] ?? 0)}
-                    </td>
-                  ))}
+                  {showAufteilungColumn && (() => {
+                    const aufteilungInfo =
+                      quarterlyAufteilungCalc?.byItemId[item.id]?.aufteilung ??
+                      computeAufteilungInfo(item, apartments, {
+                        signedAmount: isSettlement ? signedAmount : item.amount,
+                        personOverrides: personMap,
+                        lang,
+                      });
+                    return (
+                      <td
+                        className={`px-3 py-1.5 text-right font-mono-num border-r border-slate-200 whitespace-nowrap ${
+                          isSettlement
+                            ? rowMode === 'guthaben'
+                              ? 'text-emerald-700'
+                              : 'text-rose-700'
+                            : 'font-semibold'
+                        }`}
+                        style={{
+                          ...getStyle(`cell:${section}:${item.id}:aufteilung`),
+                          ...bStyle,
+                        }}
+                      >
+                        <div>
+                          {isSettlement
+                            ? formatSignedEur(aufteilungInfo.value)
+                            : formatEur(aufteilungInfo.value)}
+                        </div>
+                        <div className="text-[9px] opacity-70">
+                          {formatNumber(aufteilungInfo.perUnit)}{' '}
+                          {aufteilungInfo.unitLabel}
+                        </div>
+                      </td>
+                    );
+                  })()}
+                  {apartments.map((apt, aptIdx) => {
+                    const aptShare =
+                      quarterlyAufteilungCalc?.byItemId[item.id]?.shares[apt.id] ??
+                      shares[apt.id] ??
+                      0;
+                    return (
+                      <td
+                        key={apt.id}
+                        className={`px-3 py-1.5 text-right font-mono-num ${
+                          showAnnual || showDueDateColumn || aptIdx < apartments.length - 1
+                            ? 'border-r border-slate-200'
+                            : ''
+                        } ${
+                          isSettlement
+                            ? rowMode === 'guthaben'
+                              ? 'text-emerald-700'
+                              : 'text-rose-700'
+                            : ''
+                        }`}
+                        style={{
+                          ...getStyle(`cell:${section}:${item.id}:${apt.id}`),
+                          ...bStyle,
+                        }}
+                      >
+                        {isSettlement
+                          ? formatSignedEur(aptShare)
+                          : formatEur(aptShare)}
+                      </td>
+                    );
+                  })}
                   {showAnnual && (
                     <td
                       className="px-3 py-1.5 text-right font-mono-num"
@@ -398,6 +550,17 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                       }}
                     >
                       {formatEur(annualTotal)}
+                    </td>
+                  )}
+                  {showDueDateColumn && (
+                    <td
+                      className="px-3 py-1.5 text-center font-mono-num whitespace-nowrap"
+                      style={{
+                        ...getStyle(`cell:${section}:${item.id}:dueDate`),
+                        ...bStyle,
+                      }}
+                    >
+                      {formatDatumBis(item.dueDate)}
                     </td>
                   )}
                 </tr>
@@ -416,6 +579,15 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
               >
                 {t.sumLabel}
               </td>
+              {showAufteilungColumn && (
+                <td
+                  className="px-3 py-1.5 border-r border-slate-300"
+                  style={{
+                    ...getStyle(`cell:${section}:summary:dist`),
+                    ...bStyle,
+                  }}
+                />
+              )}
               <td
                 className="px-3 py-1.5 text-right font-mono-num border-r border-slate-300"
                 style={{
@@ -423,7 +595,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                   ...bStyle,
                 }}
               >
-                {section === 'settlement' ? (
+                {isSettlementSection ? (
                   <div>
                     <div
                       className={
@@ -448,18 +620,50 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                   formatEur(calc.totalAmount)
                 )}
               </td>
-              {apartments.map((apt) => {
-                const aptVal = calc.apartmentTotals[apt.id] ?? 0;
+              {showAufteilungColumn && (
+                <td
+                  className="px-3 py-1.5 text-right font-mono-num border-r border-slate-300 whitespace-nowrap"
+                  style={{
+                    ...getStyle(`cell:${section}:summary:aufteilung`),
+                    ...bStyle,
+                  }}
+                >
+                  {isSettlementSection ? (
+                    <span
+                      className={
+                        aufteilungTotal > 0.004
+                          ? 'text-emerald-700'
+                          : aufteilungTotal < -0.004
+                            ? 'text-rose-700'
+                            : 'text-slate-700'
+                      }
+                    >
+                      {formatSignedEur(aufteilungTotal)}
+                    </span>
+                  ) : (
+                    formatEur(aufteilungTotal)
+                  )}
+                </td>
+              )}
+              {apartments.map((apt, aptIdx) => {
+                const aptVal =
+                  quarterlyAufteilungCalc?.apartmentTotals[apt.id] ??
+                  calc.apartmentTotals[apt.id] ??
+                  0;
                 return (
                   <td
                     key={apt.id}
-                    className="px-3 py-1.5 text-right font-mono-num border-r border-slate-300"
+                    className={`px-3 py-1.5 text-right font-mono-num ${
+                      showAnnual || showDueDateColumn || aptIdx < apartments.length - 1
+                        ? 'border-r border-slate-300'
+                        : ''
+                    }`}
                     style={{
                       ...getStyle(`cell:${section}:summary:${apt.id}`),
                       ...bStyle,
                     }}
                   >
-                    {section === 'settlement' ? (
+                    {isSettlementSection ? (
                       <div>
                         <div
                           className={
@@ -495,6 +699,17 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                   }}
                 >
                   {formatEur(calc.totalAnnual)}
+                </td>
+              )}
+              {showDueDateColumn && (
+                <td
+                  className="px-3 py-1.5 text-center font-mono-num whitespace-nowrap"
+                  style={{
+                    ...getStyle(`cell:${section}:summary:dueDate`),
+                    ...bStyle,
+                  }}
+                >
+                  {formatDatumBis(summaryDueDate)}
                 </td>
               )}
             </tr>
@@ -796,211 +1011,20 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
             'quarterly',
             `${t.quarterlyTitle} · ${t.yearLabel} ${selectedYear}`,
             quarterlyCalc,
-            true
+            false
           )}
 
-        {selection.quarterlySettlement && (() => {
-          const getQMode = (qKey: string): SettlementMode =>
-            yearData.quarterlySettlementModes?.[qKey] ?? yearData.settlementMode;
-          const qSignedSum = (['q1', 'q2', 'q3', 'q4'] as const).reduce(
-            (sum, qk) =>
-              sum +
-              (getQMode(qk) === 'nachzahlung'
-                ? -quarterlyCalc.totalAmount
-                : quarterlyCalc.totalAmount),
-            0
-          );
-          const qAptSignedSum = (aptId: string) =>
-            (['q1', 'q2', 'q3', 'q4'] as const).reduce(
-              (sum, qk) =>
-                sum +
-                (getQMode(qk) === 'nachzahlung'
-                  ? -(quarterlyCalc.apartmentTotals[aptId] ?? 0)
-                  : quarterlyCalc.apartmentTotals[aptId] ?? 0),
-              0
-            );
-
-          return (
-            <div
-              className="border border-slate-300 rounded-lg overflow-hidden print-avoid-break"
-              style={getBorderStyle('quartalzahl')}
-            >
-              <div
-                className="px-4 py-2 border-b border-slate-300 text-xs font-bold"
-                style={{
-                  ...getStyle('header:quartalzahl', {
-                    backgroundColor: '#14532d',
-                    color: '#ffffff',
-                  }),
-                  ...getBorderStyle('quartalzahl'),
-                }}
-              >
-                {t.quartalZahlTitle} · {t.yearLabel} {selectedYear}
-              </div>
-              <table className="w-full text-xs border-collapse">
-                <thead>
-                  <tr
-                    className="bg-slate-50 border-b border-slate-300"
-                    style={getBorderStyle('quartalzahl')}
-                  >
-                    <th
-                      className="text-left px-3 py-1.5 border-r border-slate-200"
-                      style={{
-                        ...getStyle('cell:quartalzahl:th:quarter'),
-                        ...getBorderStyle('quartalzahl'),
-                      }}
-                    >
-                      {t.quarterLabel}
-                    </th>
-                    <th
-                      className="text-right px-3 py-1.5 border-r border-slate-200"
-                      style={{
-                        ...getStyle('cell:quartalzahl:th:total'),
-                        ...getBorderStyle('quartalzahl'),
-                      }}
-                    >
-                      {t.total}
-                    </th>
-                    {apartments.map((apt) => (
-                      <th
-                        key={apt.id}
-                        className="text-right px-3 py-1.5 border-r last:border-r-0 border-slate-200"
-                        style={{
-                          ...getStyle(`cell:quartalzahl:th:${apt.id}`),
-                          ...getBorderStyle('quartalzahl'),
-                        }}
-                      >
-                        {apt.name}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {[1, 2, 3, 4].map((q) => {
-                    const qKey = `q${q}`;
-                    const qMode = getQMode(qKey);
-                    const qSign = qMode === 'nachzahlung' ? -1 : 1;
-                    return (
-                      <tr
-                        key={q}
-                        className="border-b border-slate-200"
-                        style={{
-                          ...getStyle(`row:quartalzahl:q${q}`),
-                          ...getBorderStyle('quartalzahl'),
-                        }}
-                      >
-                        <td
-                          className="px-3 py-1.5 border-r border-slate-200"
-                          style={{
-                            ...getStyle(`cell:quartalzahl:q${q}:label`),
-                            ...getBorderStyle('quartalzahl'),
-                          }}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span>
-                              {q}. {t.quarterLabel} ({t.quarterMonths[q - 1]})
-                            </span>
-                            <span
-                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                                qMode === 'nachzahlung'
-                                  ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                  : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              }`}
-                            >
-                              {qMode === 'nachzahlung'
-                                ? t.settlementTitleNachzahlung
-                                : t.settlementTitleGuthaben}
-                            </span>
-                          </div>
-                        </td>
-                        <td
-                          className={`px-3 py-1.5 text-right font-mono-num border-r border-slate-200 ${
-                            qSign > 0 ? 'text-emerald-700' : 'text-rose-700'
-                          }`}
-                          style={{
-                            ...getStyle(`cell:quartalzahl:q${q}:total`),
-                            ...getBorderStyle('quartalzahl'),
-                          }}
-                        >
-                          {formatSignedEur(qSign * quarterlyCalc.totalAmount)}
-                        </td>
-                        {apartments.map((apt) => (
-                          <td
-                            key={apt.id}
-                            className={`px-3 py-1.5 text-right font-mono-num border-r last:border-r-0 border-slate-200 ${
-                              qSign > 0 ? 'text-emerald-700' : 'text-rose-700'
-                            }`}
-                            style={{
-                              ...getStyle(`cell:quartalzahl:q${q}:${apt.id}`),
-                              ...getBorderStyle('quartalzahl'),
-                            }}
-                          >
-                            {formatSignedEur(
-                              qSign * (quarterlyCalc.apartmentTotals[apt.id] ?? 0)
-                            )}
-                          </td>
-                        ))}
-                      </tr>
-                    );
-                  })}
-                  <tr
-                    className="bg-slate-100 font-bold"
-                    style={{
-                      ...getStyle('row:quartalzahl:summary'),
-                      ...getBorderStyle('quartalzahl'),
-                    }}
-                  >
-                    <td
-                      className="px-3 py-1.5 border-r border-slate-200"
-                      style={{
-                        ...getStyle('cell:quartalzahl:summary:label'),
-                        ...getBorderStyle('quartalzahl'),
-                      }}
-                    >
-                      {t.sumLabel}
-                    </td>
-                    <td
-                      className={`px-3 py-1.5 text-right font-mono-num border-r border-slate-200 ${
-                        qSignedSum > 0.004
-                          ? 'text-emerald-700'
-                          : qSignedSum < -0.004
-                            ? 'text-rose-700'
-                            : ''
-                      }`}
-                      style={{
-                        ...getStyle('cell:quartalzahl:summary:total'),
-                        ...getBorderStyle('quartalzahl'),
-                      }}
-                    >
-                      {formatSignedEur(qSignedSum)}
-                    </td>
-                    {apartments.map((apt) => {
-                      const val = qAptSignedSum(apt.id);
-                      return (
-                        <td
-                          key={apt.id}
-                          className={`px-3 py-1.5 text-right font-mono-num border-r last:border-r-0 border-slate-200 ${
-                            val > 0.004
-                              ? 'text-emerald-700'
-                              : val < -0.004
-                                ? 'text-rose-700'
-                                : ''
-                          }`}
-                          style={{
-                            ...getStyle(`cell:quartalzahl:summary:${apt.id}`),
-                            ...getBorderStyle('quartalzahl'),
-                          }}
-                        >
-                          {formatSignedEur(val)}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          );
-        })()}
+        {selection.quarterlySettlement &&
+          renderPrintTable(
+            'quarterlySettlement',
+            de
+              ? `3 Monate Guthaben / Nachzahlung · ${t.yearLabel} ${selectedYear}`
+              : `3 Aylık Guthaben / Nachzahlung · ${t.yearLabel} ${selectedYear}`,
+            quarterlySettlementCalc,
+            false,
+            settlementPersonsMap,
+            totalSettlementPersons
+          )}
 
         {selection.settlement &&
           renderPrintTable(
@@ -1013,25 +1037,9 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
           )}
 
         {selection.steuererklaerung && (() => {
-          const getQMode = (qKey: string): SettlementMode =>
-            yearData.quarterlySettlementModes?.[qKey] ?? yearData.settlementMode;
-          const qSignedTotal = (['q1', 'q2', 'q3', 'q4'] as const).reduce(
-            (sum, qk) =>
-              sum +
-              (getQMode(qk) === 'nachzahlung'
-                ? -quarterlyCalc.totalAmount
-                : quarterlyCalc.totalAmount),
-            0
-          );
+          const qSignedTotal = quarterlySettlementCalc.totalAmount;
           const qAptSigned = (aptId: string) =>
-            (['q1', 'q2', 'q3', 'q4'] as const).reduce(
-              (sum, qk) =>
-                sum +
-                (getQMode(qk) === 'nachzahlung'
-                  ? -(quarterlyCalc.apartmentTotals[aptId] ?? 0)
-                  : quarterlyCalc.apartmentTotals[aptId] ?? 0),
-              0
-            );
+            quarterlySettlementCalc.apartmentTotals[aptId] ?? 0;
           const monthlyAnnual = monthlyCalc.totalAmount * 12;
           const quarterlyAnnual = quarterlyCalc.totalAmount * 4;
           const settlementNet = settlementCalc.totalAmount;

@@ -34,6 +34,8 @@ export interface CostLineItem {
   amount: number;
   distributionKey: DistributionKey;
   settlementType?: SettlementMode;
+  dueDate?: string; // YYYY-MM-DD (zum Datum)
+  aufteilungAmount?: number; // Custom Aufteilung € (defaults to amount / 4)
   receiptId?: string;
 }
 
@@ -44,6 +46,28 @@ export interface CellStyleOverride {
 }
 
 export type SettlementMode = 'guthaben' | 'nachzahlung';
+
+export type NebenkostenSectionId =
+  | 'apartments'
+  | 'monthly'
+  | 'quarterly'
+  | 'settlement'
+  | 'quarterlySettlement'
+  | 'quartalzahl';
+
+export interface SectionTitleOverride {
+  title?: string;
+  subtitle?: string;
+}
+
+export interface QuarterlyPaymentRow {
+  id: string;
+  label: string;
+  dueDate: string; // YYYY-MM-DD (Datum bis)
+  amount: number;
+  distributionKey: DistributionKey;
+  receiptId?: string;
+}
 
 export interface ConsumptionMetrics {
   gasKwh?: number;
@@ -57,9 +81,14 @@ export interface NebenkostenYearData {
   monthlyItems: CostLineItem[];
   quarterlyItems: CostLineItem[];
   settlementMode: SettlementMode;
+  personCounts?: Record<string, number>;
   settlementPersonOverrides: Record<string, number>;
   settlementItems: CostLineItem[];
   quarterlySettlementModes?: Record<string, SettlementMode>;
+  quarterlySettlementItems?: CostLineItem[];
+  quarterlyPaymentRows?: QuarterlyPaymentRow[];
+  sectionTitles?: Record<string, SectionTitleOverride>;
+  sectionOrder?: NebenkostenSectionId[];
   consumptionMetrics?: ConsumptionMetrics;
   cellStyles: Record<string, CellStyleOverride>;
 }

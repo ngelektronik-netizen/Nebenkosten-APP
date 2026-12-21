@@ -92,13 +92,20 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
   const [newDate, setNewDate] = useState(getTodayIso());
   const [uploading, setUploading] = useState(false);
   const [uploadingMeter, setUploadingMeter] = useState<'meter_gas' | 'meter_wasser' | 'meter_strom' | null>(null);
+  const [savingMeter, setSavingMeter] = useState<'meter_gas' | 'meter_wasser' | 'meter_strom' | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [meterFeedback, setMeterFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const hydratedMeterSigRef = useRef<Record<'meter_gas' | 'meter_wasser' | 'meter_strom', string>>({
+    meter_gas: '',
+    meter_wasser: '',
+    meter_strom: '',
+  });
 
-  // Per-meter draft inputs
+  // Per-meter draft inputs (Gas defaults to m³)
   const [meterInputs, setMeterInputs] = useState<
     Record<'meter_gas' | 'meter_wasser' | 'meter_strom', { value: string; unit: MeterUnit; note: string; date: string }>
   >({
-    meter_gas: { value: '', unit: 'kWh', note: '', date: getTodayIso() },
+    meter_gas: { value: '', unit: 'm3', note: '', date: getTodayIso() },
     meter_wasser: { value: '', unit: 'm3', note: '', date: getTodayIso() },
     meter_strom: { value: '', unit: 'kWh', note: '', date: getTodayIso() },
   });
@@ -117,7 +124,9 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
   const [editMeterValue, setEditMeterValue] = useState('');
   const [editMeterUnit, setEditMeterUnit] = useState<MeterUnit>('');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteMeterId, setConfirmDeleteMeterId] = useState<string | null>(null);
 
   // Color palette state
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -243,6 +252,54 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
     };
   }, [previewDoc, fullAddress]);
 
+  const extractMeterNoteFromLabel = (label: string): string => {
+    const idx = label.indexOf(' – ');
+    return idx >= 0 ? label.slice(idx + 3).trim() : '';
+  };
+
+  // Sync each meter card's draft inputs with the existing saved doc for the card's active year
+  useEffect(() => {
+    const keys: Array<'meter_gas' | 'meter_wasser' | 'meter_strom'> = [
+      'meter_gas',
+      'meter_wasser',
+      'meter_strom',
+    ];
+    setMeterInputs((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const key of keys) {
+        const currentDraft = prev[key];
+        const targetYr = /^\d{4}-\d{2}-\d{2}$/.test(currentDraft.date)
+          ? parseInt(currentDraft.date.slice(0, 4), 10)
+          : selectedYear;
+        const docForYear = entries.find((e) => e.source === key && e.year === targetYr);
+        if (!docForYear) {
+          if (hydratedMeterSigRef.current[key] !== '') {
+            hydratedMeterSigRef.current[key] = '';
+          }
+          continue;
+        }
+        const sig = `${docForYear.id}|${docForYear.date}|${docForYear.meterValue ?? ''}|${docForYear.meterUnit ?? ''}|${docForYear.label}`;
+        if (hydratedMeterSigRef.current[key] !== sig) {
+          hydratedMeterSigRef.current[key] = sig;
+          const fallbackUnit: MeterUnit =
+            key === 'meter_strom' ? 'kWh' : 'm3';
+          next[key] = {
+            value:
+              typeof docForYear.meterValue === 'number'
+                ? String(docForYear.meterValue)
+                : '',
+            unit: docForYear.meterUnit || fallbackUnit,
+            note: extractMeterNoteFromLabel(docForYear.label),
+            date: docForYear.date,
+          };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [entries, selectedYear]);
+
   const handleCaptureFile = async (file: File) => {
     if (!isAdmin) return;
     setUploading(true);
@@ -337,9 +394,24 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
     file: File
   ) => {
     if (!isAdmin) return;
+    const cfg = meterInputs[meterSource];
+    const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(cfg.date) ? cfg.date : getTodayIso();
+    const year = parseInt(dateStr.slice(0, 4), 10) || selectedYear;
+    const alreadyExists = entries.some(
+      (e) => e.source === meterSource && e.year === year
+    );
+    if (alreadyExists) {
+      setFeedback({
+        ok: false,
+        text: de
+          ? `Pro Zähler und Jahr (${year}) ist nur 1 Foto erlaubt. Bitte zuerst das vorhandene Foto löschen.`
+          : `Bu sayaç ve yıl (${year}) için sadece 1 fotoğraf eklenebilir. Önce mevcut fotoğrafı silin.`,
+      });
+      return;
+    }
+
     setUploadingMeter(meterSource);
     setFeedback(null);
-    const cfg = meterInputs[meterSource];
     const meterNameDe =
       meterSource === 'meter_gas'
         ? 'Gas-Zählerstand'
@@ -354,8 +426,6 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
           : 'Merdiven Elektrik Sayacı';
     try {
       const { dataUrl, mimeType } = await compressReceiptImage(file);
-      const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(cfg.date) ? cfg.date : getTodayIso();
-      const year = parseInt(dateStr.slice(0, 4), 10) || selectedYear;
       const parsedVal =
         cfg.value.trim() !== ''
           ? parseFloat(cfg.value.replace(',', '.'))
@@ -408,14 +478,117 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
     }
   };
 
+  const handleSaveMeterMeta = async (
+    meterSource: 'meter_gas' | 'meter_wasser' | 'meter_strom',
+    existingDoc: ArchivDoc
+  ) => {
+    if (!isAdmin) return;
+    const cfg = meterInputs[meterSource];
+    const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(cfg.date)
+      ? cfg.date
+      : existingDoc.date;
+    const year = parseInt(dateStr.slice(0, 4), 10) || existingDoc.year;
+
+    const collision = entries.some(
+      (e) => e.id !== existingDoc.id && e.source === meterSource && e.year === year
+    );
+    if (collision) {
+      setMeterFeedback({
+        ok: false,
+        text: de
+          ? `Für ${year} existiert bereits ein Foto dieses Zählers (max. 1 Foto pro Jahr).`
+          : `${year} yılı için bu sayaçta zaten 1 fotoğraf var (yıl başına en fazla 1 fotoğraf).`,
+      });
+      return;
+    }
+
+    const meterNameDe =
+      meterSource === 'meter_gas'
+        ? 'Gas-Zählerstand'
+        : meterSource === 'meter_wasser'
+          ? 'Wasser-Zählerstand'
+          : 'Treppenhaus Strom-Zählerstand';
+    const meterNameTr =
+      meterSource === 'meter_gas'
+        ? 'Gaz Sayacı'
+        : meterSource === 'meter_wasser'
+          ? 'Su Sayacı'
+          : 'Merdiven Elektrik Sayacı';
+
+    setSavingMeter(meterSource);
+    setMeterFeedback(null);
+    try {
+      const parsedVal =
+        cfg.value.trim() !== ''
+          ? parseFloat(cfg.value.replace(',', '.'))
+          : NaN;
+      const meterValue =
+        Number.isFinite(parsedVal) && parsedVal >= 0 && parsedVal <= 10000000
+          ? Math.round(parsedVal * 1000) / 1000
+          : undefined;
+      const unitPart =
+        meterValue !== undefined
+          ? ` (${meterValue} ${formatMeterUnit(cfg.unit)})`
+          : '';
+      const notePart = cfg.note.trim() ? ` – ${cfg.note.trim()}` : '';
+      const labelToUse = `${de ? meterNameDe : meterNameTr} ${dateStr}${unitPart}${notePart}`;
+
+      await updateArchivDocMeta(existingDoc, {
+        label: labelToUse,
+        date: dateStr,
+        year,
+        meterUnit: cfg.unit,
+        ...(meterValue !== undefined ? { meterValue } : {}),
+      });
+
+      const unitLabel = formatMeterUnit(cfg.unit);
+      setMeterFeedback({
+        ok: true,
+        text: de
+          ? `Gespeichert: ${meterNameDe} (${meterValue !== undefined ? `${meterValue} ` : ''}${unitLabel})`
+          : `Kaydedildi: ${meterNameTr} (${meterValue !== undefined ? `${meterValue} ` : ''}${unitLabel})`,
+      });
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      setMeterFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : de
+              ? 'Speichern fehlgeschlagen.'
+              : 'Kaydetme başarısız oldu.',
+      });
+    } finally {
+      setSavingMeter(null);
+    }
+  };
+
   const handleSaveEdit = async () => {
     if (!editingDoc) return;
+    const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(editDate)
+      ? editDate
+      : editingDoc.date;
+    const year = parseInt(cleanDate.slice(0, 4), 10) || editingDoc.year;
+    if (
+      isMeterSource(editingDoc.source) &&
+      entries.some(
+        (e) =>
+          e.id !== editingDoc.id &&
+          e.source === editingDoc.source &&
+          e.year === year
+      )
+    ) {
+      setEditError(
+        de
+          ? `Für ${year} existiert bereits ein Foto dieses Zählers (max. 1 Foto pro Jahr).`
+          : `${year} yılı için bu sayaçta zaten 1 fotoğraf var (yıl başına en fazla 1 fotoğraf).`
+      );
+      return;
+    }
+    setEditError(null);
     setSavingEdit(true);
     try {
-      const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(editDate)
-        ? editDate
-        : editingDoc.date;
-      const year = parseInt(cleanDate.slice(0, 4), 10) || editingDoc.year;
       const parsedVal =
         editMeterValue.trim() !== ''
           ? parseFloat(editMeterValue.replace(',', '.'))
@@ -438,6 +611,7 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
   const handleDelete = async (entry: ArchivDoc) => {
     await deleteArchivDoc(entry.id);
     setConfirmDeleteId(null);
+    setConfirmDeleteMeterId(null);
     if (previewDoc?.id === entry.id) setPreviewDoc(null);
     if (onRefresh) onRefresh();
   };
@@ -702,6 +876,18 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
           </button>
         </div>
 
+        {meterFeedback && (
+          <div
+            className={`px-3 py-2 rounded-lg text-xs font-semibold border ${
+              meterFeedback.ok
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            {meterFeedback.text}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
           {(
             [
@@ -714,8 +900,8 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                 iconCls: 'bg-orange-100 text-orange-700',
                 btnCls: 'bg-orange-600 hover:bg-orange-700 text-white',
                 units: [
-                  { value: 'kWh' as MeterUnit, label: 'kWh' },
                   { value: 'm3' as MeterUnit, label: 'm³' },
+                  { value: 'kWh' as MeterUnit, label: 'kWh' },
                 ],
               },
               {
@@ -742,6 +928,14 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
           ).map((meter) => {
             const summary = meterSummaries[meter.key];
             const draft = meterInputs[meter.key];
+            const targetYear = /^\d{4}-\d{2}-\d{2}$/.test(draft.date)
+              ? parseInt(draft.date.slice(0, 4), 10)
+              : selectedYear;
+            const existingForYear =
+              entries.find((e) => e.source === meter.key && e.year === targetYear) ?? null;
+            const isSlotFull = Boolean(existingForYear);
+            const isConfirmDelMeter =
+              Boolean(existingForYear) && confirmDeleteMeterId === existingForYear?.id;
             const isUploadingThis = uploadingMeter === meter.key;
             const MeterIcon = meter.Icon;
             return (
@@ -791,27 +985,34 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                         {meter.subtitle}
                       </p>
                     </div>
-                    <span className="ml-auto text-[11px] font-mono-num font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
-                      {summary.allDocs.length}
+                    <span
+                      className={`ml-auto text-[11px] font-mono-num font-semibold px-1.5 py-0.5 rounded border ${
+                        isSlotFull
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-white border-slate-200 text-slate-600'
+                      }`}
+                      title={`${targetYear}: ${isSlotFull ? '1/1' : '0/1'}`}
+                    >
+                      {isSlotFull ? '1/1' : '0/1'}
                     </span>
                   </div>
 
-                  {/* Latest photo thumbnail preview */}
-                  {summary.latest ? (
+                  {/* Active year photo thumbnail preview (max 1 photo per slot/year) */}
+                  {existingForYear ? (
                     <button
                       type="button"
-                      onClick={() => setPreviewDoc(summary.latest)}
+                      onClick={() => setPreviewDoc(existingForYear)}
                       className="relative w-full h-28 rounded-lg overflow-hidden border border-slate-200 bg-white group text-left"
                     >
                       <img
-                        src={summary.latest.imageDataUrl}
-                        alt={summary.latest.label}
+                        src={existingForYear.imageDataUrl}
+                        alt={existingForYear.label}
                         className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform"
                       />
                       <span className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded bg-slate-900/85 text-white text-[10px] font-mono-num font-semibold">
-                        {summary.latest.date}
-                        {typeof summary.latest.meterValue === 'number'
-                          ? ` · ${summary.latest.meterValue} ${formatMeterUnit(summary.latest.meterUnit)}`
+                        {existingForYear.date}
+                        {typeof existingForYear.meterValue === 'number'
+                          ? ` · ${existingForYear.meterValue} ${formatMeterUnit(existingForYear.meterUnit)}`
                           : ''}
                       </span>
                     </button>
@@ -819,7 +1020,9 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                     <div className="w-full h-28 rounded-lg border border-dashed border-slate-300 bg-white/70 flex flex-col items-center justify-center text-slate-400 gap-1 text-xs">
                       <Camera className="w-5 h-5" />
                       <span>
-                        {de ? 'Noch kein Zählerfoto' : 'Henüz sayaç fotoğrafı yok'}
+                        {de
+                          ? `Noch kein Foto (${targetYear})`
+                          : `${targetYear} için fotoğraf yok`}
                       </span>
                     </div>
                   )}
@@ -933,25 +1136,95 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                       />
                     </div>
 
+                    {isSlotFull && existingForYear && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                          <span className="font-medium">
+                            {de
+                              ? `1/1 Foto vorhanden (${targetYear}). Für ein neues Foto bitte zuerst löschen.`
+                              : `1/1 fotoğraf mevcut (${targetYear}). Yeni fotoğraf için önce silin.`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmDeleteMeterId(
+                                isConfirmDelMeter ? null : existingForYear.id
+                              )
+                            }
+                            className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-rose-200 text-rose-700 hover:bg-rose-50 font-semibold"
+                            title={de ? 'Löschen' : 'Sil'}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            {de ? 'Löschen' : 'Sil'}
+                          </button>
+                        </div>
+
+                        {isConfirmDelMeter && (
+                          <div className="flex items-center justify-between gap-2 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 text-[11px] text-rose-900">
+                            <span>
+                              {de ? 'Zählerfoto löschen?' : 'Sayaç fotoğrafı silinsin mi?'}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteMeterId(null)}
+                                className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700"
+                              >
+                                {de ? 'Nein' : 'Hayır'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(existingForYear)}
+                                className="px-2 py-0.5 rounded bg-rose-600 text-white font-semibold"
+                              >
+                                {de ? 'Ja' : 'Evet'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <div className="flex items-center gap-1.5">
+                      {isSlotFull && existingForYear && (
+                        <button
+                          type="button"
+                          disabled={savingMeter === meter.key}
+                          onClick={() => void handleSaveMeterMeta(meter.key, existingForYear)}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
+                        >
+                          {savingMeter === meter.key ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Save className="w-3.5 h-3.5" />
+                          )}
+                          {de ? 'Speichern' : 'Kaydet'}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={isUploadingThis || uploading}
+                        disabled={isSlotFull || isUploadingThis || uploading}
                         onClick={() => meterCameraRefs.current[meter.key]?.click()}
-                        className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg disabled:opacity-50 ${meter.btnCls}`}
+                        className={`${
+                          isSlotFull ? 'px-2.5' : 'flex-1 px-3'
+                        } inline-flex items-center justify-center gap-1.5 py-2 text-xs font-bold rounded-lg disabled:opacity-50 disabled:cursor-not-allowed ${meter.btnCls}`}
                       >
                         {isUploadingThis ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         ) : (
                           <Camera className="w-3.5 h-3.5" />
                         )}
-                        {de ? 'Foto' : 'Çek'}
+                        {isSlotFull
+                          ? '1/1'
+                          : de
+                            ? 'Foto'
+                            : 'Çek'}
                       </button>
                       <button
                         type="button"
-                        disabled={isUploadingThis || uploading}
+                        disabled={isSlotFull || isUploadingThis || uploading}
                         onClick={() => meterFileRefs.current[meter.key]?.click()}
-                        className="inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs font-semibold rounded-lg bg-white border border-slate-300 text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+                        className="inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs font-semibold rounded-lg bg-white border border-slate-300 text-slate-800 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed"
                         title={de ? 'Datei wählen' : 'Galeriden seç'}
                         aria-label={`${meter.title} ${de ? 'Datei wählen' : 'Galeriden seç'}`}
                       >
@@ -1071,6 +1344,7 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                                     : ''
                                 );
                                 setEditMeterUnit(item.meterUnit || '');
+                                setEditError(null);
                               }}
                               className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
                               title={de ? 'Bearbeiten' : 'Düzenle'}
@@ -1231,10 +1505,18 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
               <input
                 type="date"
                 value={editDate}
-                onChange={(e) => setEditDate(e.target.value)}
+                onChange={(e) => {
+                  setEditDate(e.target.value);
+                  setEditError(null);
+                }}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
+            {editError && (
+              <div className="px-3 py-2 rounded-lg text-xs font-semibold border bg-rose-50 border-rose-200 text-rose-900">
+                {editError}
+              </div>
+            )}
             {isMeterSource(editingDoc.source) && (
               <div className="grid grid-cols-[1fr_96px] gap-2">
                 <label className="block space-y-1 text-xs">

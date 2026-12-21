@@ -5,6 +5,7 @@ import type {
   CostLineItem,
   NebenkostenYearData,
 } from '../types/app';
+import { resolveYearApartments } from './calculations';
 
 export type StatUtilityKey = 'gas' | 'abwasser' | 'hauptwasser' | 'strom';
 export type StatUnit = 'eur' | 'kwh' | 'm3';
@@ -291,6 +292,7 @@ export function buildYearlyStatistics(params: {
   const keys: StatUtilityKey[] = ['gas', 'abwasser', 'hauptwasser', 'strom'];
 
   const rows: YearStatRow[] = sorted.map((yd) => {
+    const yearApartments = resolveYearApartments(apartments, yd);
     const rawAnnualEur: Record<StatUtilityKey, number> = {
       gas: 0,
       abwasser: 0,
@@ -311,7 +313,7 @@ export function buildYearlyStatistics(params: {
     };
 
     for (const k of keys) {
-      const eurStats = sumCategoryAnnualEur(yd, k, basis, apartments);
+      const eurStats = sumCategoryAnnualEur(yd, k, basis, yearApartments);
       rawAnnualEur[k] = eurStats.annualTotal;
       if (unit === 'eur') {
         values[k] = eurStats.scaled;
@@ -320,7 +322,7 @@ export function buildYearlyStatistics(params: {
         rawConsumption[k] = rawCons;
         if (rawCons !== null) {
           const hint = k === 'abwasser' || k === 'hauptwasser' ? 'kisi' : 'm2';
-          const scale = getBasisScale(basis, apartments, hint);
+          const scale = getBasisScale(basis, yearApartments, hint);
           values[k] = Math.round(rawCons * scale * 100) / 100;
         }
       }

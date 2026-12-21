@@ -218,6 +218,8 @@ export default function App() {
     branch: string | null;
     localCommit: string | null;
     remoteCommit: string | null;
+    remoteCommitMessage?: string | null;
+    remoteCommitDate?: string | null;
     dirtyCount: number;
     state: 'synced' | 'local_changes' | 'out_of_sync' | 'remote_ok' | 'not_configured' | 'error';
     message: string;
@@ -626,6 +628,57 @@ export default function App() {
         if (snap.exists()) {
           const data = snap.data() as BuildingConfig;
           setBuilding(data);
+          // One-time order update: Wohnung 1 Emre, Wohnung 2 Nihat, Wohnung 3 Mevlüt
+          const migKey = 'nebenkosten_apt_order_emre_v1';
+          const alreadyMigrated = (() => {
+            try {
+              return localStorage.getItem(migKey) === '1';
+            } catch {
+              return false;
+            }
+          })();
+          if (
+            isAdmin &&
+            !alreadyMigrated &&
+            !seededYearsRef.current.has(migKey) &&
+            Array.isArray(data.apartments)
+          ) {
+            seededYearsRef.current.add(migKey);
+            const ids = data.apartments.map((a) => a.id);
+            if (
+              ids.length === 3 &&
+              ids[0] === 'nihat' &&
+              ids[1] === 'mevlut' &&
+              ids[2] === 'emre'
+            ) {
+              const reordered = [
+                data.apartments[2],
+                data.apartments[0],
+                data.apartments[1],
+              ];
+              setBuilding({ ...data, apartments: reordered });
+              try {
+                await updateDoc(configRef, {
+                  apartments: reordered,
+                  updatedAt: serverTimestamp(),
+                  updatedBy: user.uid,
+                });
+                try {
+                  localStorage.setItem(migKey, '1');
+                } catch {
+                  // ignore storage restriction
+                }
+              } catch {
+                // non-fatal, admin can reorder manually in modal
+              }
+            } else {
+              try {
+                localStorage.setItem(migKey, '1');
+              } catch {
+                // ignore storage restriction
+              }
+            }
+          }
         } else if (isAdmin && !seededYearsRef.current.has('building')) {
           seededYearsRef.current.add('building');
           try {
@@ -1401,13 +1454,17 @@ export default function App() {
             ? lang === 'de'
               ? 'GitHub synchron'
               : 'GitHub senkron'
-            : ghCheck?.state === 'local_changes' || ghCheck?.state === 'out_of_sync'
+            : ghCheck?.state === 'remote_ok'
               ? lang === 'de'
-                ? 'GitHub offen'
-                : 'GitHub bekliyor'
-              : lang === 'de'
-                ? 'GitHub geprüft'
-                : 'GitHub kontrol edildi';
+                ? `GitHub OK (${ghCheck.remoteCommit || 'main'})`
+                : `GitHub bağlı (${ghCheck.remoteCommit || 'main'})`
+              : ghCheck?.state === 'local_changes' || ghCheck?.state === 'out_of_sync'
+                ? lang === 'de'
+                  ? 'GitHub offen'
+                  : 'GitHub bekliyor'
+                : lang === 'de'
+                  ? 'GitHub geprüft'
+                  : 'GitHub kontrol edildi';
         setAutoSyncToast(
           lang === 'de'
             ? `Synchronisiert (${nowStr}) · ${ghLabel}`
@@ -1713,10 +1770,25 @@ export default function App() {
           monthlyItems: snapYear.monthlyItems || [],
           quarterlyItems: snapYear.quarterlyItems || [],
           settlementMode: snapYear.settlementMode || 'guthaben',
+          ...(snapYear.personCounts
+            ? { personCounts: snapYear.personCounts }
+            : {}),
           settlementPersonOverrides: snapYear.settlementPersonOverrides || {},
           settlementItems: snapYear.settlementItems || [],
           ...(snapYear.quarterlySettlementModes
             ? { quarterlySettlementModes: snapYear.quarterlySettlementModes }
+            : {}),
+          ...(snapYear.quarterlySettlementItems !== undefined
+            ? { quarterlySettlementItems: snapYear.quarterlySettlementItems }
+            : {}),
+          ...(snapYear.quarterlyPaymentRows !== undefined
+            ? { quarterlyPaymentRows: snapYear.quarterlyPaymentRows }
+            : {}),
+          ...(snapYear.sectionTitles
+            ? { sectionTitles: snapYear.sectionTitles }
+            : {}),
+          ...(snapYear.sectionOrder
+            ? { sectionOrder: snapYear.sectionOrder }
             : {}),
           ...(snapYear.consumptionMetrics
             ? { consumptionMetrics: snapYear.consumptionMetrics }
@@ -1744,10 +1816,25 @@ export default function App() {
           monthlyItems: snapBlanko.monthlyItems || [],
           quarterlyItems: snapBlanko.quarterlyItems || [],
           settlementMode: snapBlanko.settlementMode || 'guthaben',
+          ...(snapBlanko.personCounts
+            ? { personCounts: snapBlanko.personCounts }
+            : {}),
           settlementPersonOverrides: snapBlanko.settlementPersonOverrides || {},
           settlementItems: snapBlanko.settlementItems || [],
           ...(snapBlanko.quarterlySettlementModes
             ? { quarterlySettlementModes: snapBlanko.quarterlySettlementModes }
+            : {}),
+          ...(snapBlanko.quarterlySettlementItems !== undefined
+            ? { quarterlySettlementItems: snapBlanko.quarterlySettlementItems }
+            : {}),
+          ...(snapBlanko.quarterlyPaymentRows !== undefined
+            ? { quarterlyPaymentRows: snapBlanko.quarterlyPaymentRows }
+            : {}),
+          ...(snapBlanko.sectionTitles
+            ? { sectionTitles: snapBlanko.sectionTitles }
+            : {}),
+          ...(snapBlanko.sectionOrder
+            ? { sectionOrder: snapBlanko.sectionOrder }
             : {}),
           cellStyles: snapBlanko.cellStyles || {},
           updatedAt: serverTimestamp(),
@@ -2131,10 +2218,25 @@ export default function App() {
           monthlyItems: normalizedBlanko.monthlyItems,
           quarterlyItems: normalizedBlanko.quarterlyItems,
           settlementMode: normalizedBlanko.settlementMode,
+          ...(normalizedBlanko.personCounts
+            ? { personCounts: normalizedBlanko.personCounts }
+            : {}),
           settlementPersonOverrides: normalizedBlanko.settlementPersonOverrides,
           settlementItems: normalizedBlanko.settlementItems,
           ...(normalizedBlanko.quarterlySettlementModes
             ? { quarterlySettlementModes: normalizedBlanko.quarterlySettlementModes }
+            : {}),
+          ...(normalizedBlanko.quarterlySettlementItems !== undefined
+            ? { quarterlySettlementItems: normalizedBlanko.quarterlySettlementItems }
+            : {}),
+          ...(normalizedBlanko.quarterlyPaymentRows !== undefined
+            ? { quarterlyPaymentRows: normalizedBlanko.quarterlyPaymentRows }
+            : {}),
+          ...(normalizedBlanko.sectionTitles
+            ? { sectionTitles: normalizedBlanko.sectionTitles }
+            : {}),
+          ...(normalizedBlanko.sectionOrder
+            ? { sectionOrder: normalizedBlanko.sectionOrder }
             : {}),
           cellStyles: normalizedBlanko.cellStyles,
           updatedAt: serverTimestamp(),
@@ -2173,10 +2275,25 @@ export default function App() {
         monthlyItems: next.monthlyItems,
         quarterlyItems: next.quarterlyItems,
         settlementMode: next.settlementMode,
+        ...(next.personCounts
+          ? { personCounts: next.personCounts }
+          : {}),
         settlementPersonOverrides: next.settlementPersonOverrides,
         settlementItems: next.settlementItems,
         ...(next.quarterlySettlementModes
           ? { quarterlySettlementModes: next.quarterlySettlementModes }
+          : {}),
+        ...(next.quarterlySettlementItems !== undefined
+          ? { quarterlySettlementItems: next.quarterlySettlementItems }
+          : {}),
+        ...(next.quarterlyPaymentRows !== undefined
+          ? { quarterlyPaymentRows: next.quarterlyPaymentRows }
+          : {}),
+        ...(next.sectionTitles
+          ? { sectionTitles: next.sectionTitles }
+          : {}),
+        ...(next.sectionOrder
+          ? { sectionOrder: next.sectionOrder }
           : {}),
         ...(next.consumptionMetrics
           ? { consumptionMetrics: next.consumptionMetrics }
@@ -2323,10 +2440,25 @@ export default function App() {
         monthlyItems: snap.yearData.monthlyItems,
         quarterlyItems: snap.yearData.quarterlyItems,
         settlementMode: snap.yearData.settlementMode,
+        ...(snap.yearData.personCounts
+          ? { personCounts: snap.yearData.personCounts }
+          : {}),
         settlementPersonOverrides: snap.yearData.settlementPersonOverrides,
         settlementItems: snap.yearData.settlementItems,
         ...(snap.yearData.quarterlySettlementModes
           ? { quarterlySettlementModes: snap.yearData.quarterlySettlementModes }
+          : {}),
+        ...(snap.yearData.quarterlySettlementItems !== undefined
+          ? { quarterlySettlementItems: snap.yearData.quarterlySettlementItems }
+          : {}),
+        ...(snap.yearData.quarterlyPaymentRows !== undefined
+          ? { quarterlyPaymentRows: snap.yearData.quarterlyPaymentRows }
+          : {}),
+        ...(snap.yearData.sectionTitles
+          ? { sectionTitles: snap.yearData.sectionTitles }
+          : {}),
+        ...(snap.yearData.sectionOrder
+          ? { sectionOrder: snap.yearData.sectionOrder }
           : {}),
         ...(snap.yearData.consumptionMetrics
           ? { consumptionMetrics: snap.yearData.consumptionMetrics }
@@ -2415,6 +2547,23 @@ export default function App() {
               ),
             }
           : {}),
+        ...(source.sectionTitles
+          ? {
+              sectionTitles: JSON.parse(JSON.stringify(source.sectionTitles)),
+            }
+          : {}),
+        ...(source.sectionOrder
+          ? {
+              sectionOrder: JSON.parse(JSON.stringify(source.sectionOrder)),
+            }
+          : {}),
+        personCounts: JSON.parse(
+          JSON.stringify(
+            source.personCounts && Object.keys(source.personCounts).length > 0
+              ? { ...personSnap, ...source.personCounts }
+              : personSnap
+          )
+        ),
         settlementPersonOverrides: personSnap,
         cellStyles: JSON.parse(JSON.stringify(source.cellStyles || {})),
       };
@@ -2453,6 +2602,7 @@ export default function App() {
 
     setEditingBlanko(false);
     setSelectedYear(newYear);
+    scheduleAutoSync(true);
   };
 
   const handleDeleteYear = async (targetYear: number) => {
@@ -2526,6 +2676,9 @@ export default function App() {
           monthlyItems: JSON.parse(JSON.stringify(source.monthlyItems)),
           quarterlyItems: JSON.parse(JSON.stringify(source.quarterlyItems)),
           settlementMode: source.settlementMode || 'guthaben',
+          ...(source.personCounts
+            ? { personCounts: JSON.parse(JSON.stringify(source.personCounts)) }
+            : {}),
           settlementPersonOverrides: JSON.parse(
             JSON.stringify(source.settlementPersonOverrides || {})
           ),
@@ -2535,6 +2688,30 @@ export default function App() {
                 quarterlySettlementModes: JSON.parse(
                   JSON.stringify(source.quarterlySettlementModes)
                 ),
+              }
+            : {}),
+          ...(source.quarterlySettlementItems !== undefined
+            ? {
+                quarterlySettlementItems: JSON.parse(
+                  JSON.stringify(source.quarterlySettlementItems)
+                ),
+              }
+            : {}),
+          ...(source.quarterlyPaymentRows !== undefined
+            ? {
+                quarterlyPaymentRows: JSON.parse(
+                  JSON.stringify(source.quarterlyPaymentRows)
+                ),
+              }
+            : {}),
+          ...(source.sectionTitles
+            ? {
+                sectionTitles: JSON.parse(JSON.stringify(source.sectionTitles)),
+              }
+            : {}),
+          ...(source.sectionOrder
+            ? {
+                sectionOrder: JSON.parse(JSON.stringify(source.sectionOrder)),
               }
             : {}),
           cellStyles: JSON.parse(JSON.stringify(source.cellStyles || {})),
@@ -2559,6 +2736,9 @@ export default function App() {
       monthlyItems: JSON.parse(JSON.stringify(yearData.monthlyItems)),
       quarterlyItems: JSON.parse(JSON.stringify(yearData.quarterlyItems)),
       settlementMode: yearData.settlementMode || 'guthaben',
+      ...(yearData.personCounts
+        ? { personCounts: JSON.parse(JSON.stringify(yearData.personCounts)) }
+        : {}),
       settlementPersonOverrides: JSON.parse(
         JSON.stringify(yearData.settlementPersonOverrides || {})
       ),
@@ -2570,6 +2750,30 @@ export default function App() {
             ),
           }
         : {}),
+      ...(yearData.quarterlySettlementItems !== undefined
+        ? {
+            quarterlySettlementItems: JSON.parse(
+              JSON.stringify(yearData.quarterlySettlementItems)
+            ),
+          }
+        : {}),
+      ...(yearData.quarterlyPaymentRows !== undefined
+        ? {
+            quarterlyPaymentRows: JSON.parse(
+              JSON.stringify(yearData.quarterlyPaymentRows)
+            ),
+          }
+        : {}),
+      ...(yearData.sectionTitles
+        ? {
+            sectionTitles: JSON.parse(JSON.stringify(yearData.sectionTitles)),
+          }
+        : {}),
+      ...(yearData.sectionOrder
+        ? {
+            sectionOrder: JSON.parse(JSON.stringify(yearData.sectionOrder)),
+          }
+        : {}),
       cellStyles: JSON.parse(JSON.stringify(yearData.cellStyles || {})),
     };
     setBlankoData(snapshot);
@@ -2578,6 +2782,7 @@ export default function App() {
       updatedAt: serverTimestamp(),
       updatedBy: user.uid,
     });
+    scheduleAutoSync(true);
   };
 
   const handleSync2026ColorsToAllYears = async () => {
@@ -2627,6 +2832,7 @@ export default function App() {
       }
     }
     setYearData((prev) => ({ ...prev, cellStyles: sourceStyles }));
+    scheduleAutoSync(true);
   };
 
   // Member request submission
@@ -3671,9 +3877,23 @@ export default function App() {
                         </span>
                       </div>
                       <div>{githubStatus.message}</div>
+                      {githubStatus.remoteCommitMessage && (
+                        <div className="text-[10px] opacity-90 truncate" title={githubStatus.remoteCommitMessage}>
+                          {githubStatus.remoteCommitMessage}
+                        </div>
+                      )}
                       {githubStatus.repo && (
-                        <div className="text-[10px] opacity-80">
-                          {githubStatus.repo} ({githubStatus.branch || 'main'})
+                        <div className="text-[10px] opacity-75 flex items-center justify-between gap-2">
+                          <span className="truncate">
+                            {githubStatus.repo} ({githubStatus.branch || 'main'})
+                          </span>
+                          {githubStatus.remoteCommitDate && (
+                            <span className="shrink-0 font-mono-num">
+                              {new Date(githubStatus.remoteCommitDate).toLocaleDateString(
+                                lang === 'de' ? 'de-DE' : 'tr-TR'
+                              )}
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>

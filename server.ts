@@ -43,6 +43,14 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  const DEFAULT_GITHUB_REPO = 'ngelektronik-netizen/Nebenkosten-APP';
+  const DEFAULT_GITHUB_BRANCH = 'main';
+  let githubStatusCache: {
+    expiresAt: number;
+    key: string;
+    payload: Record<string, unknown>;
+  } | null = null;
+
   app.get('/api/github-sync-status', async (_req, res) => {
     const checkedAt = new Date().toISOString();
     const hasLocalGit = existsSync(path.resolve(__dirname, '.git'));
@@ -71,13 +79,26 @@ async function startServer() {
       }
     }
 
-    const rawRepo = (process.env.GITHUB_REPO || '').trim();
-    const rawBranch = (process.env.GITHUB_BRANCH || branch || 'main').trim();
+    const rawRepo = (process.env.GITHUB_REPO || DEFAULT_GITHUB_REPO).trim();
+    const rawBranch = (process.env.GITHUB_BRANCH || branch || DEFAULT_GITHUB_BRANCH).trim();
     const repoValid = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(rawRepo);
     const branchValid = /^[a-zA-Z0-9_./-]+$/.test(rawBranch);
     const token = (process.env.GITHUB_TOKEN || '').trim();
+    const cacheKey = `${rawRepo}@${rawBranch}`;
 
     if (repoValid && branchValid) {
+      if (
+        !hasLocalGit &&
+        githubStatusCache &&
+        githubStatusCache.key === cacheKey &&
+        Date.now() < githubStatusCache.expiresAt
+      ) {
+        return res.json({
+          ...githubStatusCache.payload,
+          checkedAt,
+        });
+      }
+
       try {
         const headers: Record<string, string> = {
           Accept: 'application/vnd.github+json',
@@ -88,11 +109,17 @@ async function startServer() {
         }
         const apiUrl = `https://api.github.com/repos/${rawRepo}/commits/${encodeURIComponent(rawBranch)}`;
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 5000);
+        const timer = setTimeout(() => controller.abort(), 6000);
         const ghRes = await fetch(apiUrl, { headers, signal: controller.signal });
         clearTimeout(timer);
 
         if (!ghRes.ok) {
+          if (githubStatusCache && githubStatusCache.key === cacheKey) {
+            return res.json({
+              ...githubStatusCache.payload,
+              checkedAt,
+            });
+          }
           return res.json({
             checkedAt,
             hasLocalGit,
@@ -102,10 +129,16 @@ async function startServer() {
             localCommit,
             localCommitMessage,
             remoteCommit: null,
+            remoteCommitMessage: null,
             remoteCommitDate: null,
             dirtyCount,
-            state: 'error',
-            message: `GitHub API HTTP ${ghRes.status}`,
+            state: ghRes.status === 403 || ghRes.status === 429 ? 'not_configured' : 'error',
+            message:
+              ghRes.status === 403 || ghRes.status === 429
+                ? 'GitHub API-Limit erreicht · Firebase-Daten sind synchron'
+                : ghRes.status === 404
+                  ? 'GitHub-Repo privat oder nicht gefunden (GITHUB_TOKEN prüfen)'
+                  : `GitHub API HTTP ${ghRes.status}`,
           });
         }
 
@@ -115,6 +148,8 @@ async function startServer() {
         };
         const remoteCommit = ghData.sha ? ghData.sha.slice(0, 7) : null;
         const remoteCommitDate = ghData.commit?.author?.date || null;
+        const remoteCommitMessage =
+          ghData.commit?.message?.split('\n')[0]?.trim().slice(0, 120) || null;
 
         let state: 'synced' | 'local_changes' | 'out_of_sync' | 'remote_ok' = 'remote_ok';
         let message = remoteCommit
@@ -134,7 +169,7 @@ async function startServer() {
           }
         }
 
-        return res.json({
+        const payload = {
           checkedAt,
           hasLocalGit,
           remoteConfigured: true,
@@ -143,12 +178,25 @@ async function startServer() {
           localCommit,
           localCommitMessage,
           remoteCommit,
+          remoteCommitMessage,
           remoteCommitDate,
           dirtyCount,
           state,
           message,
-        });
+        };
+        githubStatusCache = {
+          expiresAt: Date.now() + 30_000,
+          key: cacheKey,
+          payload,
+        };
+        return res.json(payload);
       } catch (err) {
+        if (githubStatusCache && githubStatusCache.key === cacheKey) {
+          return res.json({
+            ...githubStatusCache.payload,
+            checkedAt,
+          });
+        }
         return res.json({
           checkedAt,
           hasLocalGit,
@@ -158,6 +206,7 @@ async function startServer() {
           localCommit,
           localCommitMessage,
           remoteCommit: null,
+          remoteCommitMessage: null,
           remoteCommitDate: null,
           dirtyCount,
           state: 'error',
@@ -166,39 +215,20 @@ async function startServer() {
       }
     }
 
-    if (hasLocalGit) {
-      return res.json({
-        checkedAt,
-        hasLocalGit: true,
-        remoteConfigured: false,
-        repo: null,
-        branch,
-        localCommit,
-        localCommitMessage,
-        remoteCommit: null,
-        remoteCommitDate: null,
-        dirtyCount,
-        state: dirtyCount > 0 ? 'local_changes' : 'not_configured',
-        message:
-          dirtyCount > 0
-            ? `${dirtyCount} lokale Änderungen (GitHub-Repo nicht konfiguriert)`
-            : 'Lokales Git erkannt (GITHUB_REPO nicht gesetzt)',
-      });
-    }
-
     return res.json({
       checkedAt,
-      hasLocalGit: false,
+      hasLocalGit,
       remoteConfigured: false,
       repo: null,
       branch: null,
-      localCommit: null,
-      localCommitMessage: null,
+      localCommit,
+      localCommitMessage,
       remoteCommit: null,
+      remoteCommitMessage: null,
       remoteCommitDate: null,
-      dirtyCount: 0,
+      dirtyCount,
       state: 'not_configured',
-      message: 'Cloud-Vorschau: Daten in Firebase synchron; Code-Sync via AI Studio GitHub-Panel',
+      message: 'Daten in Firebase synchron; Code-Sync via AI Studio GitHub-Panel',
     });
   });
 
