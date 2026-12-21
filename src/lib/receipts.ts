@@ -7,10 +7,13 @@ import {
 } from 'firebase/firestore';
 import { db, OperationType, handleFirestoreError } from './firebase';
 import { createArchivEntryFromDataUrl } from './archiv';
+import { applyDocumentScannerPixels } from './presence';
 import type { ReceiptDoc } from '../types/app';
 
 const MAX_DIMENSION = 1280;
 const MAX_DATA_URL_LENGTH = 700000; // comfortably under 750k rule & 1MB Firestore limit
+
+export type CaptureScanMode = 'document' | 'photo';
 
 const receiptCache = new Map<string, ReceiptDoc>();
 
@@ -35,9 +38,11 @@ function readFileAsDataUrl(file: File): Promise<string> {
 /**
  * Compresses an uploaded/camera image file to a readable JPEG data URL
  * guaranteed to fit inside the Firestore receipt document limit.
+ * When options.scanMode === 'document', applies a crisp document-scanner enhancement filter.
  */
 export async function compressReceiptImage(
-  file: File
+  file: File,
+  options?: { scanMode?: CaptureScanMode }
 ): Promise<{ dataUrl: string; mimeType: 'image/jpeg' }> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Lütfen geçerli bir resim dosyası seçin.');
@@ -45,6 +50,7 @@ export async function compressReceiptImage(
 
   const rawDataUrl = await readFileAsDataUrl(file);
   const img = await loadImage(rawDataUrl);
+  const scanMode = options?.scanMode ?? 'photo';
 
   let width = img.naturalWidth || img.width;
   let height = img.naturalHeight || img.height;
@@ -61,12 +67,22 @@ export async function compressReceiptImage(
     throw new Error('Canvas not supported.');
   }
 
+  // Draw once (and optionally apply scanner filter) so resize retries stay fast
   const renderAt = (w: number, h: number, quality: number): string => {
     canvas.width = w;
     canvas.height = h;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
+    if (scanMode === 'document') {
+      try {
+        const imageData = ctx.getImageData(0, 0, w, h);
+        applyDocumentScannerPixels(imageData.data);
+        ctx.putImageData(imageData, 0, 0);
+      } catch {
+        // Fallback silently to unmodified image if canvas pixel access fails
+      }
+    }
     return canvas.toDataURL('image/jpeg', quality);
   };
 
@@ -99,8 +115,10 @@ export async function uploadReceiptPhoto(params: {
   file: File;
   userId: string;
   existingReceiptId?: string;
+  scanMode?: CaptureScanMode;
 }): Promise<string> {
-  const { dataUrl, mimeType } = await compressReceiptImage(params.file);
+  const scanMode: CaptureScanMode = params.scanMode ?? 'document';
+  const { dataUrl, mimeType } = await compressReceiptImage(params.file, { scanMode });
   const receiptId =
     params.existingReceiptId && /^[a-zA-Z0-9_-]{1,128}$/.test(params.existingReceiptId)
       ? params.existingReceiptId
@@ -129,7 +147,7 @@ export async function uploadReceiptPhoto(params: {
     });
     receiptCache.set(receiptId, payload);
 
-    // Automatically mirror every captured Nebenkosten / Kasse photo into the numbered PDF Archiv
+    // Automatically mirror every captured Nebenkosten / Kasse photo into the numbered Archiv
     try {
       await createArchivEntryFromDataUrl({
         source: params.source,
@@ -139,6 +157,7 @@ export async function uploadReceiptPhoto(params: {
         dataUrl,
         mimeType,
         userId: params.userId,
+        fileExt: scanMode === 'document' ? 'pdf' : 'jpg',
       });
     } catch (archErr) {
       console.warn('Auto-archive skipped:', archErr);

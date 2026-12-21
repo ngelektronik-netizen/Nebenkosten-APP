@@ -10,6 +10,7 @@ import {
   Flame,
   FolderArchive,
   Loader2,
+  Maximize2,
   Palette,
   Save,
   Search,
@@ -17,6 +18,8 @@ import {
   Upload,
   X,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   ArchivDoc,
@@ -27,16 +30,17 @@ import type {
 } from '../types/app';
 import type { Lang } from '../lib/i18n';
 import { getMeterReadingSummary } from '../lib/nebenkostenStats';
-import { compressReceiptImage } from '../lib/receipts';
+import { compressReceiptImage, type CaptureScanMode } from '../lib/receipts';
 import {
   createArchivEntryFromDataUrl,
   deleteArchivDoc,
+  downloadArchivJpeg,
   downloadArchivPdf,
   downloadCombinedArchivPdf,
-  generateArchivPdfBlobUrl,
   updateArchivDocMeta,
 } from '../lib/archiv';
 import { ColorPopover } from './ColorPopover';
+import { CameraScannerModal } from './CameraScannerModal';
 
 interface ArchivPageProps {
   lang: Lang;
@@ -48,6 +52,7 @@ interface ArchivPageProps {
   cellStyles?: Record<string, CellStyleOverride>;
   onSaveCellStyles?: (next: Record<string, CellStyleOverride>) => Promise<void>;
   onRefresh?: () => void;
+  registerGlobalSave?: (handler: (() => Promise<boolean | void>) | null) => void;
 }
 
 function getTodayIso(): string {
@@ -68,6 +73,7 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
   cellStyles = {},
   onSaveCellStyles,
   onRefresh,
+  registerGlobalSave,
 }) => {
   const de = lang === 'de';
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -109,13 +115,28 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
     meter_wasser: { value: '', unit: 'm3', note: '', date: getTodayIso() },
     meter_strom: { value: '', unit: 'kWh', note: '', date: getTodayIso() },
   });
+  const meterInputsRef = useRef(meterInputs);
+  meterInputsRef.current = meterInputs;
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
 
-  // Per-item PDF actions
+  // Live Camera Scanner Modal target
+  const [cameraModalTarget, setCameraModalTarget] = useState<{
+    kind: 'archiv' | 'meter_gas' | 'meter_wasser' | 'meter_strom';
+    defaultMode: CaptureScanMode;
+    title: string;
+  } | null>(null);
+
+  // Per-item PDF / image preview & hover magnification state
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadingAll, setDownloadingAll] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<ArchivDoc | null>(null);
-  const [previewPdfUrl, setPreviewPdfUrl] = useState<string | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewZoom, setPreviewZoom] = useState<number>(1);
+  const [hoverPreview, setHoverPreview] = useState<{
+    doc: ArchivDoc;
+    x: number;
+    y: number;
+  } | null>(null);
 
   // Inline edit / delete confirm
   const [editingDoc, setEditingDoc] = useState<ArchivDoc | null>(null);
@@ -222,35 +243,35 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
   const formatMeterUnit = (unit?: MeterUnit): string =>
     unit === 'm3' ? 'm³' : unit || '';
 
-  useEffect(() => {
-    let active = true;
-    let createdUrl: string | null = null;
-    if (!previewDoc) {
-      setPreviewPdfUrl(null);
-      return;
-    }
-    setPreviewLoading(true);
-    generateArchivPdfBlobUrl(previewDoc, fullAddress)
-      .then((url) => {
-        if (!active) {
-          URL.revokeObjectURL(url);
-          return;
-        }
-        createdUrl = url;
-        setPreviewPdfUrl(url);
-      })
-      .catch(() => {
-        if (active) setPreviewPdfUrl(null);
-      })
-      .finally(() => {
-        if (active) setPreviewLoading(false);
-      });
+  const isJpgEntry = (entry: ArchivDoc): boolean => {
+    const fn = (entry.fileName || '').toLowerCase();
+    return fn.endsWith('.jpg') || fn.endsWith('.jpeg');
+  };
 
-    return () => {
-      active = false;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
+  useEffect(() => {
+    setPreviewZoom(1);
+  }, [previewDoc]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && previewDoc) setPreviewDoc(null);
     };
-  }, [previewDoc, fullAddress]);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewDoc]);
+
+  const handleThumbEnter = (e: React.MouseEvent, doc: ArchivDoc) => {
+    if (window.matchMedia && !window.matchMedia('(hover: hover)').matches) return;
+    setHoverPreview({ doc, x: e.clientX, y: e.clientY });
+  };
+
+  const handleThumbMove = (e: React.MouseEvent) => {
+    setHoverPreview((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
+  };
+
+  const handleThumbLeave = () => {
+    setHoverPreview(null);
+  };
 
   const extractMeterNoteFromLabel = (label: string): string => {
     const idx = label.indexOf(' – ');
@@ -300,17 +321,26 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
     });
   }, [entries, selectedYear]);
 
-  const handleCaptureFile = async (file: File) => {
+  const handleCaptureFile = async (
+    file: File,
+    scanMode: CaptureScanMode = 'document'
+  ) => {
     if (!isAdmin) return;
     setUploading(true);
     setFeedback(null);
     try {
-      const { dataUrl, mimeType } = await compressReceiptImage(file);
+      const { dataUrl, mimeType } = await compressReceiptImage(file, { scanMode });
       const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(newDate) ? newDate : getTodayIso();
       const year = parseInt(dateStr.slice(0, 4), 10) || selectedYear;
       const labelToUse =
         newLabel.trim() ||
-        (de ? `Rechnung vom ${dateStr}` : `Fatura ${dateStr}`);
+        (scanMode === 'document'
+          ? de
+            ? `Rechnung vom ${dateStr}`
+            : `Fatura ${dateStr}`
+          : de
+            ? `Foto vom ${dateStr}`
+            : `Fotoğraf ${dateStr}`);
 
       const created = await createArchivEntryFromDataUrl({
         source: 'archiv',
@@ -321,14 +351,20 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
         dataUrl,
         mimeType,
         userId,
+        fileExt: scanMode === 'document' ? 'pdf' : 'jpg',
       });
 
       setNewLabel('');
       setFeedback({
         ok: true,
-        text: de
-          ? `Automatisch als PDF archiviert: ${created.archiveNumber}`
-          : `Otomatik PDF olarak arşivlendi: ${created.archiveNumber}`,
+        text:
+          scanMode === 'document'
+            ? de
+              ? `Als Scanner-PDF archiviert: ${created.archiveNumber}`
+              : `Tarayıcı PDF olarak arşivlendi: ${created.archiveNumber}`
+            : de
+              ? `Als JPEG-Foto archiviert: ${created.archiveNumber}`
+              : `JPEG fotoğraf olarak arşivlendi: ${created.archiveNumber}`,
       });
       if (onRefresh) onRefresh();
     } catch (err) {
@@ -391,7 +427,8 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
 
   const handleCaptureMeterFile = async (
     meterSource: 'meter_gas' | 'meter_wasser' | 'meter_strom',
-    file: File
+    file: File,
+    scanMode: CaptureScanMode = 'photo'
   ) => {
     if (!isAdmin) return;
     const cfg = meterInputs[meterSource];
@@ -425,7 +462,7 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
           ? 'Su Sayacı'
           : 'Merdiven Elektrik Sayacı';
     try {
-      const { dataUrl, mimeType } = await compressReceiptImage(file);
+      const { dataUrl, mimeType } = await compressReceiptImage(file, { scanMode });
       const parsedVal =
         cfg.value.trim() !== ''
           ? parseFloat(cfg.value.replace(',', '.'))
@@ -450,6 +487,7 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
         dataUrl,
         mimeType,
         userId,
+        fileExt: scanMode === 'document' ? 'pdf' : 'jpg',
       });
 
       setMeterInputs((prev) => ({
@@ -459,8 +497,8 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
       setFeedback({
         ok: true,
         text: de
-          ? `${meterNameDe} als Nachweis-PDF gespeichert: ${created.archiveNumber}`
-          : `${meterNameTr} kanıt PDF olarak kaydedildi: ${created.archiveNumber}`,
+          ? `${meterNameDe} gespeichert (${scanMode === 'document' ? 'PDF' : 'JPEG'}): ${created.archiveNumber}`
+          : `${meterNameTr} kaydedildi (${scanMode === 'document' ? 'PDF' : 'JPEG'}): ${created.archiveNumber}`,
       });
       if (onRefresh) onRefresh();
     } catch (err) {
@@ -541,6 +579,8 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
         ...(meterValue !== undefined ? { meterValue } : {}),
       });
 
+      hydratedMeterSigRef.current[meterSource] = `${existingDoc.id}|${dateStr}|${meterValue ?? existingDoc.meterValue ?? ''}|${cfg.unit}|${labelToUse}`;
+
       const unitLabel = formatMeterUnit(cfg.unit);
       setMeterFeedback({
         ok: true,
@@ -563,6 +603,47 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
       setSavingMeter(null);
     }
   };
+
+  // Register global top-header Speichern handler so editing Gas kWh -> m³ (or any meter field) saves cleanly from the header
+  useEffect(() => {
+    if (!registerGlobalSave) return;
+    registerGlobalSave(async () => {
+      if (!isAdmin) return false;
+      const keys: Array<'meter_gas' | 'meter_wasser' | 'meter_strom'> = [
+        'meter_gas',
+        'meter_wasser',
+        'meter_strom',
+      ];
+      let savedAny = false;
+      for (const key of keys) {
+        const draft = meterInputsRef.current[key];
+        const targetYr = /^\d{4}-\d{2}-\d{2}$/.test(draft.date)
+          ? parseInt(draft.date.slice(0, 4), 10)
+          : selectedYear;
+        const existingDoc = entriesRef.current.find(
+          (e) => e.source === key && e.year === targetYr
+        );
+        if (!existingDoc) continue;
+        const existingValStr =
+          typeof existingDoc.meterValue === 'number' ? String(existingDoc.meterValue) : '';
+        const existingNote = extractMeterNoteFromLabel(existingDoc.label);
+        const existingUnit: MeterUnit =
+          existingDoc.meterUnit || (key === 'meter_strom' ? 'kWh' : 'm3');
+        const isDirty =
+          draft.value.trim() !== existingValStr ||
+          draft.unit !== existingUnit ||
+          draft.date !== existingDoc.date ||
+          draft.note.trim() !== existingNote;
+        if (isDirty) {
+          await handleSaveMeterMeta(key, existingDoc);
+          savedAny = true;
+        }
+      }
+      return savedAny;
+    });
+    return () => registerGlobalSave(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registerGlobalSave, isAdmin, selectedYear, de]);
 
   const handleSaveEdit = async () => {
     if (!editingDoc) return;
@@ -593,12 +674,20 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
         editMeterValue.trim() !== ''
           ? parseFloat(editMeterValue.replace(',', '.'))
           : NaN;
+      const isMeter = isMeterSource(editingDoc.source);
+      const formattedUnit = formatMeterUnit(editMeterUnit);
+      let nextLabel = editLabel.trim() || editingDoc.label;
+      if (isMeter && formattedUnit) {
+        // Keep unit text inside the label synchronized when switching kWh <-> m³
+        nextLabel = nextLabel.replace(/\(([\d.,]+)\s*(kWh|m³|m3)\)/gi, `($1 ${formattedUnit})`);
+      }
       await updateArchivDocMeta(editingDoc, {
-        label: editLabel,
+        label: nextLabel,
         date: cleanDate,
         year,
+        ...(isMeter ? { meterUnit: editMeterUnit } : {}),
         ...(Number.isFinite(parsedVal) && parsedVal >= 0
-          ? { meterValue: parsedVal, meterUnit: editMeterUnit }
+          ? { meterValue: parsedVal }
           : {}),
       });
       setEditingDoc(null);
@@ -747,7 +836,13 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                 <button
                   type="button"
                   disabled={uploading}
-                  onClick={() => cameraInputRef.current?.click()}
+                  onClick={() =>
+                    setCameraModalTarget({
+                      kind: 'archiv',
+                      defaultMode: 'document',
+                      title: de ? 'Rechnung scannen / Foto aufnehmen' : 'Fatura Tara / Fotoğraf Çek',
+                    })
+                  }
                   className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50"
                 >
                   {uploading ? (
@@ -755,7 +850,7 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                   ) : (
                     <Camera className="w-4 h-4" />
                   )}
-                  {de ? 'Foto → PDF' : 'Fotoğraf Çek → PDF'}
+                  {de ? 'Kamera' : 'Kamera'}
                 </button>
                 <button
                   type="button"
@@ -1002,12 +1097,15 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                     <button
                       type="button"
                       onClick={() => setPreviewDoc(existingForYear)}
-                      className="relative w-full h-28 rounded-lg overflow-hidden border border-slate-200 bg-white group text-left"
+                      onMouseEnter={(e) => handleThumbEnter(e, existingForYear)}
+                      onMouseMove={handleThumbMove}
+                      onMouseLeave={handleThumbLeave}
+                      className="relative w-full h-28 rounded-lg overflow-hidden border border-slate-200 bg-white group text-left cursor-zoom-in"
                     >
                       <img
                         src={existingForYear.imageDataUrl}
                         alt={existingForYear.label}
-                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform"
+                        className="w-full h-full object-cover group-hover:scale-[1.06] transition-transform duration-200"
                       />
                       <span className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded bg-slate-900/85 text-white text-[10px] font-mono-num font-semibold">
                         {existingForYear.date}
@@ -1204,7 +1302,13 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                       <button
                         type="button"
                         disabled={isSlotFull || isUploadingThis || uploading}
-                        onClick={() => meterCameraRefs.current[meter.key]?.click()}
+                        onClick={() =>
+                          setCameraModalTarget({
+                            kind: meter.key,
+                            defaultMode: 'photo',
+                            title: meter.title,
+                          })
+                        }
                         className={`${
                           isSlotFull ? 'px-2.5' : 'flex-1 px-3'
                         } inline-flex items-center justify-center gap-1.5 py-2 text-xs font-bold rounded-lg disabled:opacity-50 disabled:cursor-not-allowed ${meter.btnCls}`}
@@ -1268,12 +1372,15 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setPreviewDoc(item)}
-                    className="relative h-36 w-full bg-slate-100 border-b border-slate-200 overflow-hidden group text-left"
+                    onMouseEnter={(e) => handleThumbEnter(e, item)}
+                    onMouseMove={handleThumbMove}
+                    onMouseLeave={handleThumbLeave}
+                    className="relative h-36 w-full bg-slate-100 border-b border-slate-200 overflow-hidden group text-left cursor-zoom-in"
                   >
                     <img
                       src={item.imageDataUrl}
                       alt={item.label}
-                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform"
+                      className="w-full h-full object-cover group-hover:scale-[1.06] transition-transform duration-200"
                     />
                     <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/90 text-white text-[11px] font-mono-num font-bold shadow">
                       {item.archiveNumber}
@@ -1289,8 +1396,14 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 font-mono-num">
                         <span>{item.date}</span>
-                        <span className="font-semibold text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded text-[10px]">
-                          PDF
+                        <span
+                          className={`font-semibold px-1.5 py-0.5 rounded text-[10px] border ${
+                            isJpgEntry(item)
+                              ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                              : 'text-red-700 bg-red-50 border-red-200'
+                          }`}
+                        >
+                          {isJpgEntry(item) ? 'JPEG' : 'PDF'}
                         </span>
                       </div>
                       <h3 className="text-sm font-bold text-slate-900 break-words leading-snug">
@@ -1320,7 +1433,11 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                         <button
                           type="button"
                           disabled={downloadingId === item.id}
-                          onClick={() => void handleDownloadPdf(item)}
+                          onClick={() =>
+                            isJpgEntry(item)
+                              ? downloadArchivJpeg(item)
+                              : void handleDownloadPdf(item)
+                          }
                           className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
                         >
                           {downloadingId === item.id ? (
@@ -1328,7 +1445,7 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                           ) : (
                             <Download className="w-3.5 h-3.5" />
                           )}
-                          PDF
+                          {isJpgEntry(item) ? 'JPEG' : 'PDF'}
                         </button>
                         {isAdmin && (
                           <>
@@ -1395,26 +1512,75 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
         )}
       </section>
 
-      {/* PDF / Image Preview Modal */}
+      {/* Zoomable Image Preview Modal (replaces blocked PDF iframe) */}
       {previewDoc && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-2.5 sm:p-4 no-print"
+          className="fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-2 sm:p-4 no-print"
           onClick={() => setPreviewDoc(null)}
         >
           <div
-            className="bg-white rounded-xl border border-slate-200 w-full max-w-4xl h-[90dvh] flex flex-col shadow-2xl overflow-hidden"
+            className="bg-white rounded-xl border border-slate-200 w-full max-w-5xl h-[92dvh] flex flex-col shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 bg-slate-50 shrink-0">
               <div className="min-w-0">
                 <div className="text-xs font-mono-num font-bold text-slate-500">
                   {previewDoc.archiveNumber} · {previewDoc.date}
+                  {typeof previewDoc.meterValue === 'number'
+                    ? ` · ${previewDoc.meterValue} ${formatMeterUnit(previewDoc.meterUnit)}`
+                    : ''}
                 </div>
                 <div className="text-sm font-bold text-slate-900 truncate">
                   {previewDoc.label}
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <div className="inline-flex items-center bg-white border border-slate-300 rounded-lg overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewZoom((z) => Math.max(0.5, Math.round((z - 0.25) * 100) / 100))}
+                    className="p-1.5 text-slate-700 hover:bg-slate-100"
+                    title={de ? 'Verkleinern' : 'Küçült'}
+                    aria-label={de ? 'Verkleinern' : 'Küçült'}
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewZoom(1)}
+                    className="px-2 py-1 text-[11px] font-mono-num font-bold text-slate-800 border-x border-slate-200 hover:bg-slate-100"
+                    title={de ? 'Standardgröße (100%)' : 'Varsayılan boyut'}
+                  >
+                    {Math.round(previewZoom * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewZoom((z) => Math.min(4, Math.round((z + 0.25) * 100) / 100))}
+                    className="p-1.5 text-slate-700 hover:bg-slate-100"
+                    title={de ? 'Vergrößern' : 'Büyüt'}
+                    aria-label={de ? 'Vergrößern' : 'Büyüt'}
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewZoom((z) => (z > 1.5 ? 1 : 2))}
+                    className="p-1.5 text-slate-700 border-l border-slate-200 hover:bg-slate-100"
+                    title={de ? 'Einpassen / 200%' : 'Sığdır / %200'}
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {isJpgEntry(previewDoc) && (
+                  <button
+                    type="button"
+                    onClick={() => downloadArchivJpeg(previewDoc)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {de ? 'JPEG' : 'JPEG'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleDownloadPdf(previewDoc)}
@@ -1427,42 +1593,74 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                   type="button"
                   onClick={() => setPreviewDoc(null)}
                   className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                  aria-label={de ? 'Schließen' : 'Kapat'}
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
             </div>
 
-            <div className="flex-1 min-h-0 bg-slate-100 overflow-auto flex items-center justify-center p-2">
-              {previewLoading ? (
-                <div className="flex items-center gap-2 text-sm text-slate-600">
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  {de ? 'PDF wird erstellt...' : 'PDF oluşturuluyor...'}
-                </div>
-              ) : previewPdfUrl ? (
-                <div className="w-full h-full flex flex-col gap-2">
-                  <iframe
-                    src={previewPdfUrl}
-                    title={previewDoc.archiveNumber}
-                    className="w-full flex-1 rounded border border-slate-300 bg-white hidden sm:block"
-                  />
-                  {/* On mobile browsers iframe PDF preview is often blank, so show crisp image preview */}
-                  <img
-                    src={previewDoc.imageDataUrl}
-                    alt={previewDoc.label}
-                    className="max-h-full w-auto mx-auto rounded shadow border border-slate-200 sm:hidden"
-                  />
-                </div>
-              ) : (
-                <img
-                  src={previewDoc.imageDataUrl}
-                  alt={previewDoc.label}
-                  className="max-h-full w-auto mx-auto rounded shadow border border-slate-200"
-                />
-              )}
+            <div className="flex-1 min-h-0 bg-slate-900/95 overflow-auto p-3 sm:p-5 flex items-start justify-center">
+              <img
+                src={previewDoc.imageDataUrl}
+                alt={previewDoc.label}
+                onClick={() => setPreviewZoom((z) => (z >= 2 ? 1 : z + 0.75))}
+                style={{
+                  width: previewZoom === 1 ? 'auto' : `${previewZoom * 100}%`,
+                  maxWidth: previewZoom === 1 ? '100%' : 'none',
+                  maxHeight: previewZoom === 1 ? '100%' : 'none',
+                }}
+                className={`object-contain rounded-lg shadow-2xl bg-white transition-all duration-150 ${
+                  previewZoom >= 2 ? 'cursor-zoom-out' : 'cursor-zoom-in'
+                }`}
+              />
             </div>
           </div>
         </div>
+      )}
+
+      {/* Desktop Mouse-Hover Magnification Popover */}
+      {hoverPreview && !previewDoc && (
+        <div
+          className="hidden md:block fixed z-[60] pointer-events-none rounded-xl overflow-hidden border-2 border-white shadow-2xl bg-white w-[360px] max-h-[420px]"
+          style={{
+            left: Math.min(
+              typeof window !== 'undefined' ? window.innerWidth - 384 : hoverPreview.x + 20,
+              Math.max(12, hoverPreview.x + 24)
+            ),
+            top: Math.min(
+              typeof window !== 'undefined' ? window.innerHeight - 440 : hoverPreview.y - 100,
+              Math.max(12, hoverPreview.y - 180)
+            ),
+          }}
+        >
+          <img
+            src={hoverPreview.doc.imageDataUrl}
+            alt={hoverPreview.doc.label}
+            className="w-full max-h-[370px] object-contain bg-slate-950/5"
+          />
+          <div className="px-2.5 py-1.5 bg-slate-900 text-white text-[11px] flex items-center justify-between gap-2">
+            <span className="truncate font-semibold">{hoverPreview.doc.label}</span>
+            <span className="font-mono-num shrink-0 opacity-85">{hoverPreview.doc.date}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Live Camera & Document Scanner Modal */}
+      {cameraModalTarget && (
+        <CameraScannerModal
+          lang={lang}
+          title={cameraModalTarget.title}
+          defaultMode={cameraModalTarget.defaultMode}
+          onCapture={async (file, scanMode) => {
+            if (cameraModalTarget.kind === 'archiv') {
+              await handleCaptureFile(file, scanMode);
+            } else {
+              await handleCaptureMeterFile(cameraModalTarget.kind, file, scanMode);
+            }
+          }}
+          onClose={() => setCameraModalTarget(null)}
+        />
       )}
 
       {/* Edit Metadata Modal */}
@@ -1541,8 +1739,8 @@ export const ArchivPage: React.FC<ArchivPageProps> = ({
                     onChange={(e) => setEditMeterUnit(e.target.value as MeterUnit)}
                     className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
-                    <option value="kWh">kWh</option>
                     <option value="m3">m³</option>
+                    <option value="kWh">kWh</option>
                     <option value="">—</option>
                   </select>
                 </label>

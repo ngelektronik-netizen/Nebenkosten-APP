@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -25,9 +25,10 @@ import { formatEur, formatSignedEur } from '../lib/calculations';
 import { type Lang, useT } from '../lib/i18n';
 import { MONTH_NAMES_DE, MONTH_NAMES_TR } from '../lib/nrwCalendar';
 import { captureElementAsPng, sanitizeFilename } from '../lib/screenshot';
-import { deleteReceiptPhoto, uploadReceiptPhoto } from '../lib/receipts';
+import { deleteReceiptPhoto, uploadReceiptPhoto, type CaptureScanMode } from '../lib/receipts';
 import { ColorPopover, type ColorScope } from './ColorPopover';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
+import { CameraScannerModal } from './CameraScannerModal';
 
 interface KassePageProps {
   lang: Lang;
@@ -61,6 +62,7 @@ interface KassePageProps {
   onOpenRevision?: () => void;
   cellStyles?: Record<string, CellStyleOverride>;
   onSaveCellStyles?: (next: Record<string, CellStyleOverride>) => Promise<void>;
+  registerGlobalSave?: (handler: (() => Promise<boolean | void>) | null) => void;
 }
 
 type KasseSectionKey = 'kasseHeader' | 'kasseKpi' | 'kasseTable';
@@ -90,6 +92,7 @@ export const KassePage: React.FC<KassePageProps> = ({
   onOpenRevision,
   cellStyles = {},
   onSaveCellStyles,
+  registerGlobalSave,
 }) => {
   const de = lang === 'de';
   const t = useT(lang);
@@ -103,18 +106,24 @@ export const KassePage: React.FC<KassePageProps> = ({
   const [editingEntry, setEditingEntry] = useState<KasseEntry | null>(null);
   const [entryType, setEntryType] = useState<KasseEntryType>('in');
   const [amountInput, setAmountInput] = useState('');
+  const amountInputRef = useRef(amountInput);
+  amountInputRef.current = amountInput;
   const [dateInput, setDateInput] = useState(getTodayIso());
   const [noteInput, setNoteInput] = useState('');
   const [pendingReceiptFile, setPendingReceiptFile] = useState<File | null>(null);
+  const [pendingReceiptScanMode, setPendingReceiptScanMode] = useState<CaptureScanMode>('document');
   const [pendingReceiptPreview, setPendingReceiptPreview] = useState<string | null>(null);
   const [existingReceiptId, setExistingReceiptId] = useState<string>('');
   const [removeExistingReceipt, setRemoveExistingReceipt] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Quick row receipt upload & viewer modal state
+  // Quick row receipt upload, live camera modal & viewer modal state
   const [uploadingRowId, setUploadingRowId] = useState<string | null>(null);
   const [viewerTarget, setViewerTarget] = useState<KasseEntry | null>(null);
+  const [cameraModalTarget, setCameraModalTarget] = useState<
+    { kind: 'form' } | { kind: 'row'; entry: KasseEntry } | null
+  >(null);
   const formCameraInputRef = useRef<HTMLInputElement>(null);
   const rowCameraInputRef = useRef<HTMLInputElement>(null);
   const rowUploadEntryRef = useRef<KasseEntry | null>(null);
@@ -338,19 +347,24 @@ export const KassePage: React.FC<KassePageProps> = ({
     setPendingReceiptPreview(null);
   };
 
-  const handleFormReceiptSelected = (file: File | undefined) => {
+  const handleFormReceiptSelected = (
+    file: File | undefined,
+    scanMode: CaptureScanMode = 'document'
+  ) => {
     if (!file) return;
     if (pendingReceiptPreview) {
       URL.revokeObjectURL(pendingReceiptPreview);
     }
     setPendingReceiptFile(file);
+    setPendingReceiptScanMode(scanMode);
     setPendingReceiptPreview(URL.createObjectURL(file));
     setRemoveExistingReceipt(false);
   };
 
   const handleQuickRowReceiptUpload = async (
     entry: KasseEntry,
-    file: File | undefined
+    file: File | undefined,
+    scanMode: CaptureScanMode = 'document'
   ) => {
     if (!file || !isAdmin) return;
     setUploadingRowId(entry.id);
@@ -362,6 +376,7 @@ export const KassePage: React.FC<KassePageProps> = ({
         file,
         userId,
         existingReceiptId: entry.receiptId || undefined,
+        scanMode,
       });
       await onUpdateEntry(entry, {
         type: entry.type,
@@ -436,6 +451,7 @@ export const KassePage: React.FC<KassePageProps> = ({
           label: noteInput.trim() || `Kasse ${dateInput}`,
           file: pendingReceiptFile,
           userId,
+          scanMode: pendingReceiptScanMode,
           existingReceiptId:
             editingEntry?.receiptId && !removeExistingReceipt
               ? editingEntry.receiptId
@@ -481,6 +497,28 @@ export const KassePage: React.FC<KassePageProps> = ({
       setSaving(false);
     }
   };
+
+  const formOpenRef = useRef(formOpen);
+  formOpenRef.current = formOpen;
+  const handleSubmitRef = useRef(handleSubmit);
+  handleSubmitRef.current = handleSubmit;
+
+  useEffect(() => {
+    if (!registerGlobalSave) return;
+    registerGlobalSave(async () => {
+      if (!isAdmin) return false;
+      if (formOpenRef.current && amountInputRef.current.trim() !== '') {
+        await handleSubmitRef.current({ preventDefault: () => {} } as React.FormEvent);
+        return true;
+      }
+      if (onSaveKasseSnapshot) {
+        await onSaveKasseSnapshot();
+        return true;
+      }
+      return false;
+    });
+    return () => registerGlobalSave(null);
+  }, [registerGlobalSave, isAdmin, onSaveKasseSnapshot]);
 
   const handleSaveScreenshot = async (
     target: 'main' | 'report'
@@ -610,7 +648,7 @@ export const KassePage: React.FC<KassePageProps> = ({
                     type="button"
                     onClick={() => {
                       openNewForm('out');
-                      setTimeout(() => formCameraInputRef.current?.click(), 80);
+                      setCameraModalTarget({ kind: 'form' });
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 transition-colors"
                   >
@@ -971,6 +1009,7 @@ export const KassePage: React.FC<KassePageProps> = ({
                     ref={formCameraInputRef}
                     type="file"
                     accept="image/*"
+                    capture="environment"
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
@@ -980,11 +1019,11 @@ export const KassePage: React.FC<KassePageProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={() => formCameraInputRef.current?.click()}
+                    onClick={() => setCameraModalTarget({ kind: 'form' })}
                     title={
                       de
-                        ? 'Rechnung / Beleg fotografieren oder auswählen'
-                        : 'Fiş / Fatura fotoğrafı çek veya seç'
+                        ? 'Kamera / Dokument-Scanner öffnen'
+                        : 'Kamera / Belge Tarayıcıyı aç'
                     }
                     className={`p-2 rounded-lg border shrink-0 transition-colors ${
                       pendingReceiptFile || (existingReceiptId && !removeExistingReceipt)
@@ -1292,8 +1331,7 @@ export const KassePage: React.FC<KassePageProps> = ({
                                     disabled={uploadingRowId === entry.id}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      rowUploadEntryRef.current = entry;
-                                      rowCameraInputRef.current?.click();
+                                      setCameraModalTarget({ kind: 'row', entry });
                                     }}
                                     title={de ? 'Beleg fotografieren' : 'Fatura fotoğrafı çek'}
                                     aria-label={de ? 'Beleg fotografieren' : 'Fatura fotoğrafı çek'}
@@ -1368,8 +1406,7 @@ export const KassePage: React.FC<KassePageProps> = ({
                                       disabled={uploadingRowId === entry.id}
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        rowUploadEntryRef.current = entry;
-                                        rowCameraInputRef.current?.click();
+                                        setCameraModalTarget({ kind: 'row', entry });
                                       }}
                                       title={
                                         de
@@ -1776,13 +1813,14 @@ export const KassePage: React.FC<KassePageProps> = ({
             `Kasse · ${viewerTarget.date.split('-').reverse().join('.')}`
           }
           isAdmin={isAdmin}
-          onReplaceFile={async (file) => {
+          onReplaceFile={async (file, scanMode) => {
             const newId = await uploadReceiptPhoto({
               source: 'kasse',
               refId: viewerTarget.id,
               label: viewerTarget.note || `Kasse ${viewerTarget.date}`,
               file,
               userId,
+              scanMode: scanMode ?? 'document',
               existingReceiptId: viewerTarget.receiptId,
             });
             await onUpdateEntry(viewerTarget, {
@@ -1839,6 +1877,29 @@ export const KassePage: React.FC<KassePageProps> = ({
             resetCellStylesBatch(keys);
           }}
           onClose={() => setActiveColorTarget(null)}
+        />
+      )}
+
+      {/* Live Camera & Document Scanner Modal */}
+      {cameraModalTarget && (
+        <CameraScannerModal
+          lang={lang}
+          title={
+            cameraModalTarget.kind === 'row'
+              ? cameraModalTarget.entry.note || (de ? 'Kasse Beleg scannen' : 'Kasa Belgesi Tara')
+              : de
+                ? 'Kasse Beleg scannen / Foto aufnehmen'
+                : 'Kasa Belgesi Tara / Fotoğraf Çek'
+          }
+          defaultMode="document"
+          onCapture={async (file, scanMode) => {
+            if (cameraModalTarget.kind === 'row') {
+              await handleQuickRowReceiptUpload(cameraModalTarget.entry, file, scanMode);
+            } else {
+              handleFormReceiptSelected(file, scanMode);
+            }
+          }}
+          onClose={() => setCameraModalTarget(null)}
         />
       )}
     </div>

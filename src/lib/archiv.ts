@@ -72,6 +72,7 @@ export async function createArchivEntryFromDataUrl(params: {
   dataUrl: string;
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   userId: string;
+  fileExt?: 'pdf' | 'jpg';
 }): Promise<ArchivDoc> {
   const dateStr =
     params.date && /^\d{4}-\d{2}-\d{2}$/.test(params.date) ? params.date : todayIso();
@@ -92,7 +93,8 @@ export async function createArchivEntryFromDataUrl(params: {
       ? params.receiptId
       : undefined;
   const cleanLabel = (params.label || `Rechnung ${archiveNumber}`).trim().slice(0, 200);
-  const fileName = sanitizeFileName(`${archiveNumber}_${cleanLabel}.pdf`);
+  const ext = params.fileExt === 'jpg' ? 'jpg' : 'pdf';
+  const fileName = sanitizeFileName(`${archiveNumber}_${cleanLabel}.${ext}`);
   const validMeterValue =
     typeof params.meterValue === 'number' &&
     Number.isFinite(params.meterValue) &&
@@ -146,7 +148,8 @@ export async function updateArchivDocMeta(
 ): Promise<void> {
   const cleanLabel = updates.label.trim().slice(0, 200) || entry.archiveNumber;
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(updates.date) ? updates.date : entry.date;
-  const fileName = sanitizeFileName(`${entry.archiveNumber}_${cleanLabel}.pdf`);
+  const ext = entry.fileName.toLowerCase().endsWith('.jpg') || entry.fileName.toLowerCase().endsWith('.jpeg') ? 'jpg' : 'pdf';
+  const fileName = sanitizeFileName(`${entry.archiveNumber}_${cleanLabel}.${ext}`);
   const payload: Record<string, unknown> = {
     label: cleanLabel,
     date: cleanDate,
@@ -278,7 +281,20 @@ export async function downloadArchivPdf(
   buildingAddress = 'Pastor-Löh-Str. 37, Burscheid'
 ): Promise<void> {
   const pdf = await generateArchivPdf(entry, buildingAddress);
-  pdf.save(entry.fileName || `${entry.archiveNumber}.pdf`);
+  const baseName = (entry.fileName || `${entry.archiveNumber}.pdf`).replace(/\.(jpe?g|png|webp)$/i, '.pdf');
+  pdf.save(baseName.toLowerCase().endsWith('.pdf') ? baseName : `${baseName}.pdf`);
+}
+
+export function downloadArchivJpeg(entry: ArchivDoc): void {
+  const link = document.createElement('a');
+  link.href = entry.imageDataUrl;
+  const baseName = (entry.fileName || `${entry.archiveNumber}.jpg`).replace(/\.pdf$/i, '.jpg');
+  link.download = baseName.toLowerCase().endsWith('.jpg') || baseName.toLowerCase().endsWith('.jpeg')
+    ? baseName
+    : `${baseName}.jpg`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
 export async function generateArchivPdfBlobUrl(

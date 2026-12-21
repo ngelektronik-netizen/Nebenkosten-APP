@@ -271,6 +271,15 @@ export interface InfoMessage {
   createdAt?: { seconds?: number; toDate?: () => Date } | null;
 }
 
+export interface PresenceRecord {
+  uid: string;
+  displayName: string;
+  apartmentId: string;
+  role: 'admin' | 'member';
+  online: boolean;
+  lastSeenAt?: unknown;
+}
+
 export interface AnalyzedInvoiceResult {
   provider: string;
   category:

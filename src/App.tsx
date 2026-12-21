@@ -15,6 +15,7 @@ import {
   Palette,
   Receipt,
   RefreshCw,
+  Save,
   Send,
   ShieldCheck,
   UserCheck,
@@ -73,12 +74,14 @@ import type {
   MemberPasscodeRecord,
   MemberRecord,
   NebenkostenYearData,
+  PresenceRecord,
   PrintSelection,
   RevisionPage,
   RevisionRecord,
   WasteCalendarYearData,
   WasteEvent,
 } from './types/app';
+import { PRESENCE_HEARTBEAT_MS, filterOnlineUsers } from './lib/presence';
 import { NebenkostenPage } from './components/NebenkostenPage';
 import { WasteCalendarPage } from './components/WasteCalendarPage';
 import { KassePage } from './components/KassePage';
@@ -227,6 +230,22 @@ export default function App() {
   const [autoSyncToast, setAutoSyncToast] = useState<string | null>(null);
   const autoSyncTimerRef = useRef<number | null>(null);
   const autoSyncToastTimerRef = useRef<number | null>(null);
+
+  // Global Speichern button handler registered by the active page
+  const globalSaveHandlerRef = useRef<(() => Promise<boolean | void>) | null>(null);
+  const registerGlobalSave = useCallback(
+    (handler: (() => Promise<boolean | void>) | null) => {
+      globalSaveHandlerRef.current = handler;
+    },
+    []
+  );
+  const [globalSaving, setGlobalSaving] = useState(false);
+  const [globalSavedFlash, setGlobalSavedFlash] = useState(false);
+
+  // Real-time Online Presence state
+  const [presenceRecords, setPresenceRecords] = useState<PresenceRecord[]>([]);
+  const [onlinePanelOpen, setOnlinePanelOpen] = useState(false);
+  const [presenceNowMs, setPresenceNowMs] = useState<number>(() => Date.now());
 
   // Waste pickup push notifications & targeted family alert state
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
@@ -386,6 +405,16 @@ export default function App() {
 
   const handleSignOut = async () => {
     if (user?.uid) {
+      if (hasAppAccess) {
+        try {
+          await updateDoc(doc(db, 'presence', user.uid), {
+            online: false,
+            lastSeenAt: serverTimestamp(),
+          });
+        } catch {
+          // ignore if offline or already signed out
+        }
+      }
       clearUnlockFlag(`admin_unlocked_${user.uid}`);
       clearUnlockFlag(`member_unlocked_${user.uid}`);
     }
@@ -1019,6 +1048,88 @@ export default function App() {
     );
     return unsub;
   }, [authReady, user, hasAppAccess]);
+
+  // 6b-4. Online Presence heartbeat + real-time listener (bounded limit 30)
+  useEffect(() => {
+    if (!authReady || !user || !hasAppAccess) {
+      setPresenceRecords([]);
+      return;
+    }
+
+    const displayName = (
+      isAdmin
+        ? user.displayName || user.email?.split('@')[0] || 'Admin'
+        : memberRecord?.displayName || user.displayName || user.email?.split('@')[0] || 'Mitglied'
+    ).slice(0, 100);
+    const apartmentId = isAdmin ? 'admin' : (memberRecord?.apartmentId || '').slice(0, 64);
+    const role: 'admin' | 'member' = isAdmin ? 'admin' : 'member';
+    const presRef = doc(db, 'presence', user.uid);
+
+    const writePresence = (online: boolean) => {
+      void setDoc(
+        presRef,
+        {
+          uid: user.uid,
+          displayName,
+          apartmentId,
+          role,
+          online,
+          lastSeenAt: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch(() => {
+        // non-fatal heartbeat failure (e.g., offline)
+      });
+    };
+
+    writePresence(true);
+
+    const heartbeatTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        writePresence(true);
+      }
+      setPresenceNowMs(Date.now());
+    }, PRESENCE_HEARTBEAT_MS);
+
+    const tickTimer = window.setInterval(() => {
+      setPresenceNowMs(Date.now());
+    }, 30_000);
+
+    const onVisibility = () => {
+      writePresence(document.visibilityState === 'visible');
+      setPresenceNowMs(Date.now());
+    };
+    const onBeforeUnload = () => {
+      writePresence(false);
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('beforeunload', onBeforeUnload);
+
+    const q = query(collection(db, 'presence'), limit(30));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setPresenceRecords(snap.docs.map((d) => d.data() as PresenceRecord));
+        setPresenceNowMs(Date.now());
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'presence');
+        } catch {
+          // logged by handleFirestoreError
+        }
+      }
+    );
+
+    return () => {
+      window.clearInterval(heartbeatTimer);
+      window.clearInterval(tickTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      unsub();
+    };
+  }, [authReady, user, hasAppAccess, isAdmin, memberRecord?.displayName, memberRecord?.apartmentId]);
 
   // 6c. Load Info Chatroom Messages (real-time for all approved members & admins) + live Kasse alerts
   useEffect(() => {
@@ -3724,6 +3835,130 @@ export default function App() {
                 return false;
               }}
             />
+            {/* Circular Online Presence Indicator (Left of Language Toggle) */}
+            {(() => {
+              const onlineUsers = filterOnlineUsers(presenceRecords, presenceNowMs);
+              const onlineCount = Math.max(onlineUsers.length, user ? 1 : 0);
+              return (
+                <div
+                  className="relative"
+                  onMouseEnter={() => setOnlinePanelOpen(true)}
+                  onMouseLeave={() => setOnlinePanelOpen(false)}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (globalPaletteOpen && isAdmin) {
+                        setGlobalColorTarget({
+                          key: 'app:btn:presence',
+                          label: lang === 'de' ? 'Online-Button' : 'Çevrimiçi Butonu',
+                        });
+                        return;
+                      }
+                      setOnlinePanelOpen((v) => !v);
+                    }}
+                    style={getAppStyle('app:btn:presence')}
+                    title={
+                      lang === 'de'
+                        ? `${onlineCount} online`
+                        : `${onlineCount} kişi çevrimiçi`
+                    }
+                    aria-label={
+                      lang === 'de'
+                        ? `Aktuell online: ${onlineCount}`
+                        : `Şu an çevrimiçi: ${onlineCount}`
+                    }
+                    className={`relative w-7 h-7 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center border text-[11px] font-mono-num font-bold transition-colors bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-50 ${
+                      globalPaletteOpen && isAdmin ? 'ring-1 ring-dashed ring-amber-500' : ''
+                    }`}
+                  >
+                    <span>{onlineCount}</span>
+                    <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 border border-white" />
+                  </button>
+
+                  {onlinePanelOpen && (
+                    <div className="absolute right-0 mt-2 w-60 bg-white border border-slate-200 rounded-xl shadow-xl p-3 z-50 text-xs text-slate-800 space-y-2">
+                      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                        <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                          {lang === 'de' ? 'Gerade online' : 'Şu an çevrimiçi'} ({onlineCount})
+                        </span>
+                      </div>
+                      <ul className="space-y-1.5 max-h-56 overflow-y-auto">
+                        {(onlineUsers.length > 0
+                          ? onlineUsers
+                          : user
+                            ? [
+                                {
+                                  uid: user.uid,
+                                  displayName:
+                                    user.displayName || user.email?.split('@')[0] || 'Ich',
+                                  apartmentId: isAdmin ? 'admin' : memberRecord?.apartmentId || '',
+                                  role: isAdmin ? ('admin' as const) : ('member' as const),
+                                  online: true,
+                                },
+                              ]
+                            : []
+                        ).map((u) => {
+                          const avatar = memberAvatars[u.uid];
+                          const apt = building.apartments.find((a) => a.id === u.apartmentId);
+                          const initials = (u.displayName || '?')
+                            .split(/\s+/)
+                            .map((w) => w[0])
+                            .join('')
+                            .slice(0, 2)
+                            .toUpperCase();
+                          return (
+                            <li
+                              key={u.uid}
+                              className="flex items-center gap-2 py-1 px-1.5 rounded-lg bg-slate-50 border border-slate-100"
+                            >
+                              <div className="relative shrink-0">
+                                {avatar?.avatarDataUrl ? (
+                                  <img
+                                    src={avatar.avatarDataUrl}
+                                    alt={u.displayName}
+                                    className="w-7 h-7 rounded-full object-cover border border-slate-200"
+                                  />
+                                ) : avatar?.presetEmoji ? (
+                                  <div className="w-7 h-7 rounded-full bg-white border border-slate-200 flex items-center justify-center text-sm">
+                                    {avatar.presetEmoji}
+                                  </div>
+                                ) : (
+                                  <div
+                                    className="w-7 h-7 rounded-full text-white text-[10px] font-bold flex items-center justify-center"
+                                    style={{
+                                      backgroundColor:
+                                        u.role === 'admin'
+                                          ? '#059669'
+                                          : apt?.accentColor || '#475569',
+                                    }}
+                                  >
+                                    {initials}
+                                  </div>
+                                )}
+                                <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="font-semibold text-slate-900 truncate leading-tight">
+                                  {u.displayName}
+                                  {u.uid === user?.uid ? (lang === 'de' ? ' (Sie)' : ' (Siz)') : ''}
+                                </div>
+                                <div className="text-[10px] text-slate-500 truncate">
+                                  {u.role === 'admin'
+                                    ? 'Admin'
+                                    : apt?.name || (lang === 'de' ? 'Mitglied' : 'Üye')}
+                                </div>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             <div
               onClick={(e) => {
                 if (globalPaletteOpen && isAdmin) {
@@ -3782,6 +4017,52 @@ export default function App() {
                 DE
               </button>
             </div>
+            {/* Global Speichern Button (between Sprachauswahl and Aktualisieren) */}
+            {isAdmin && (
+              <button
+                type="button"
+                disabled={globalSaving || syncing}
+                onClick={async () => {
+                  if (globalPaletteOpen && isAdmin) {
+                    setGlobalColorTarget({
+                      key: 'app:btn:save',
+                      label: lang === 'de' ? 'Speichern-Button' : 'Kaydet Butonu',
+                    });
+                    return;
+                  }
+                  setGlobalSaving(true);
+                  try {
+                    if (globalSaveHandlerRef.current) {
+                      await globalSaveHandlerRef.current();
+                    }
+                    await handleSyncNow({ silent: false });
+                    setGlobalSavedFlash(true);
+                    window.setTimeout(() => setGlobalSavedFlash(false), 2000);
+                  } finally {
+                    setGlobalSaving(false);
+                  }
+                }}
+                style={getAppStyle('app:btn:save')}
+                title={lang === 'de' ? 'Speichern & Aktualisieren' : 'Kaydet & Güncelle'}
+                aria-label={lang === 'de' ? 'Speichern' : 'Kaydet'}
+                className={`inline-flex items-center gap-1 px-2 sm:px-2.5 h-7 sm:h-8 rounded-lg border text-[11px] font-bold transition-colors disabled:opacity-60 ${
+                  globalSavedFlash
+                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                    : 'bg-emerald-600 border-emerald-700 text-white hover:bg-emerald-700'
+                } ${globalPaletteOpen && isAdmin ? 'ring-1 ring-dashed ring-amber-500' : ''}`}
+              >
+                {globalSaving ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : globalSavedFlash ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {lang === 'de' ? 'Speichern' : 'Kaydet'}
+                </span>
+              </button>
+            )}
             <div className="relative">
               <button
                 type="button"
@@ -4092,6 +4373,8 @@ export default function App() {
                 ))}
                 {(
                   [
+                    { key: 'app:btn:presence', label: lang === 'de' ? 'Online' : 'Çevrimiçi' },
+                    { key: 'app:btn:save', label: lang === 'de' ? 'Speichern' : 'Kaydet' },
                     { key: 'app:btn:sync', label: lang === 'de' ? 'Aktualisieren' : 'Güncelle' },
                     { key: 'app:btn:lang', label: lang === 'de' ? 'Sprache' : 'Dil' },
                     { key: 'app:btn:revision', label: 'Revision' },
@@ -4429,6 +4712,7 @@ export default function App() {
             }
             allYearsData={allYearsNebenkostenData}
             archivDocs={archivDocs}
+            registerGlobalSave={registerGlobalSave}
           />
         ) : activeTab === 'waste' ? (
           <WasteCalendarPage
@@ -4524,6 +4808,7 @@ export default function App() {
             onOpenRevision={isAdmin ? () => handleOpenRevision('kasse') : undefined}
             cellStyles={building.cellStyles || {}}
             onSaveCellStyles={isAdmin ? handleSaveBuildingCellStyles : undefined}
+            registerGlobalSave={registerGlobalSave}
           />
         ) : activeTab === 'archiv' ? (
           <ArchivPage
@@ -4536,6 +4821,7 @@ export default function App() {
             cellStyles={building.cellStyles || {}}
             onSaveCellStyles={isAdmin ? handleSaveBuildingCellStyles : undefined}
             onRefresh={() => scheduleAutoSync(true)}
+            registerGlobalSave={registerGlobalSave}
           />
         ) : activeTab === 'info' ? (
           <InfoChatPage

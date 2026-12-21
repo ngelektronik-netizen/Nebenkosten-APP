@@ -241,6 +241,20 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "updatedAt"]
+    },
+    "Presence": {
+      "title": "Presence",
+      "description": "Live online presence status for approved building members and admins (no email/PII stored).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "apartmentId": { "type": "string", "maxLength": 64 },
+        "role": { "type": "string", "enum": ["admin", "member"], "maxLength": 20 },
+        "online": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "apartmentId", "role", "online", "lastSeenAt"]
     }
   },
   "firestore": {
@@ -286,7 +300,7 @@
     },
     "/infoMessages/{messageId}": {
       "schema": { "$ref": "#/entities/InfoMessage" },
-      "description": "Shared real-time Info chatroom messages between admin and all approved members."
+      "description": "Shared real-time Info chatroom messages between admin and all approved members; only admin may delete."
     },
     "/memberPasscodes/{uid}": {
       "schema": { "$ref": "#/entities/MemberPasscode" },
@@ -303,6 +317,10 @@
     "/memberAvatars/{uid}": {
       "schema": { "$ref": "#/entities/MemberAvatar" },
       "description": "Small profile avatar photos or preset emojis for approved building members and admins."
+    },
+    "/presence/{uid}": {
+      "schema": { "$ref": "#/entities/Presence" },
+      "description": "Real-time online presence records updated by each signed-in user and readable by approved members and admins."
     }
   }
 }

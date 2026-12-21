@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -56,11 +56,12 @@ import {
   round2,
 } from '../lib/nebenkostenLayout';
 import { type Lang, localizeCostLabel, useT } from '../lib/i18n';
-import { deleteReceiptPhoto, uploadReceiptPhoto } from '../lib/receipts';
+import { deleteReceiptPhoto, uploadReceiptPhoto, type CaptureScanMode } from '../lib/receipts';
 import { ColorPopover, type ColorScope } from './ColorPopover';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
 import { RechnungScannerModal } from './RechnungScannerModal';
 import { NebenkostenStatsSection } from './NebenkostenStatsSection';
+import { CameraScannerModal } from './CameraScannerModal';
 
 interface NebenkostenPageProps {
   lang: Lang;
@@ -91,6 +92,7 @@ interface NebenkostenPageProps {
   onPickAppColor?: (key: string, label: string) => void;
   allYearsData?: NebenkostenYearData[];
   archivDocs?: ArchivDoc[];
+  registerGlobalSave?: (handler: (() => Promise<boolean | void>) | null) => void;
 }
 
 type SectionKey = NebenkostenSectionId;
@@ -173,6 +175,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
   onPickAppColor,
   allYearsData = [],
   archivDocs = [],
+  registerGlobalSave,
 }) => {
   const t = useT(lang);
   const [savingBlanko, setSavingBlanko] = useState(false);
@@ -236,6 +239,11 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
   } | null>(null);
   const rowCameraInputRef = useRef<HTMLInputElement>(null);
   const modalCameraInputRef = useRef<HTMLInputElement>(null);
+  const [cameraModalTarget, setCameraModalTarget] = useState<
+    | { kind: 'row'; section: CostSectionKey; item: CostLineItem }
+    | { kind: 'modal' }
+    | null
+  >(null);
   const pendingRowUploadRef = useRef<{
     section: CostSectionKey;
     item: CostLineItem;
@@ -626,6 +634,19 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
     }
   };
 
+  const handleExplicitSaveAllRef = useRef(handleExplicitSaveAll);
+  handleExplicitSaveAllRef.current = handleExplicitSaveAll;
+
+  useEffect(() => {
+    if (!registerGlobalSave) return;
+    registerGlobalSave(async () => {
+      if (!isAdmin) return false;
+      await handleExplicitSaveAllRef.current();
+      return true;
+    });
+    return () => registerGlobalSave(null);
+  }, [registerGlobalSave, isAdmin]);
+
   const handleSaveRowEdit = async () => {
     if (!editingRowTarget) return;
     const { section, item } = editingRowTarget;
@@ -653,7 +674,8 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
   const handleRowReceiptUpload = async (
     section: CostSectionKey,
     item: CostLineItem,
-    file: File | undefined
+    file: File | undefined,
+    scanMode: CaptureScanMode = 'document'
   ) => {
     if (!file || !isAdmin) return;
     setUploadingReceiptItemId(item.id);
@@ -664,6 +686,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
         label: `${item.label || section} (${selectedYear})`,
         file,
         userId,
+        scanMode,
         existingReceiptId: item.receiptId || undefined,
       });
       const listKey = getSectionListKey(section);
@@ -1700,8 +1723,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                                 disabled={uploadingReceiptItemId === item.id}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  pendingRowUploadRef.current = { section, item };
-                                  rowCameraInputRef.current?.click();
+                                  setCameraModalTarget({ kind: 'row', section, item });
                                 }}
                                 title={
                                   lang === 'de'
@@ -2378,8 +2400,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                               disabled={uploadingReceiptItemId === item.id}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                pendingRowUploadRef.current = { section, item };
-                                rowCameraInputRef.current?.click();
+                                setCameraModalTarget({ kind: 'row', section, item });
                               }}
                               className={`p-1.5 rounded transition-colors disabled:opacity-50 ${
                                 hasCustomActionText
@@ -3843,6 +3864,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                   ref={modalCameraInputRef}
                   type="file"
                   accept="image/*"
+                  capture="environment"
                   className="hidden"
                   onChange={async (e) => {
                     const f = e.target.files?.[0];
@@ -3883,7 +3905,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
                   <button
                     type="button"
                     disabled={uploadingReceiptItemId === editingRowTarget.item.id}
-                    onClick={() => modalCameraInputRef.current?.click()}
+                    onClick={() => setCameraModalTarget({ kind: 'modal' })}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border disabled:opacity-50 ${
                       editingRowTarget.item.receiptId
                         ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
@@ -4271,11 +4293,12 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
           receiptId={viewerTarget.item.receiptId}
           title={`${localizeCostLabel(viewerTarget.item.label, lang)} · ${selectedYear}`}
           isAdmin={isAdmin}
-          onReplaceFile={async (file) => {
+          onReplaceFile={async (file, scanMode) => {
             await handleRowReceiptUpload(
               viewerTarget.section,
               viewerTarget.item,
-              file
+              file,
+              scanMode
             );
           }}
           onDeleteReceipt={async () => {
@@ -4283,6 +4306,64 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
             setViewerTarget(null);
           }}
           onClose={() => setViewerTarget(null)}
+        />
+      )}
+
+      {/* Live Camera & Document Scanner Modal */}
+      {cameraModalTarget && (
+        <CameraScannerModal
+          lang={lang}
+          title={
+            cameraModalTarget.kind === 'row'
+              ? localizeCostLabel(cameraModalTarget.item.label, lang)
+              : editingRowTarget
+                ? localizeCostLabel(editingRowTarget.item.label, lang)
+                : lang === 'de'
+                  ? 'Rechnung scannen / Foto aufnehmen'
+                  : 'Fatura Tara / Fotoğraf Çek'
+          }
+          defaultMode="document"
+          onCapture={async (file, scanMode) => {
+            if (cameraModalTarget.kind === 'row') {
+              await handleRowReceiptUpload(
+                cameraModalTarget.section,
+                cameraModalTarget.item,
+                file,
+                scanMode
+              );
+            } else if (editingRowTarget) {
+              const exists = getCostItemsList(editingRowTarget.section).some(
+                (x) => x.id === editingRowTarget.item.id
+              );
+              if (exists) {
+                await handleRowReceiptUpload(
+                  editingRowTarget.section,
+                  editingRowTarget.item,
+                  file,
+                  scanMode
+                );
+              } else {
+                setUploadingReceiptItemId(editingRowTarget.item.id);
+                try {
+                  const receiptId = await uploadReceiptPhoto({
+                    source: 'nebenkosten',
+                    refId: editingRowTarget.item.id,
+                    label: `${editingRowTarget.item.label || editingRowTarget.section} (${selectedYear})`,
+                    file,
+                    userId,
+                    scanMode,
+                  });
+                  setEditingRowTarget({
+                    ...editingRowTarget,
+                    item: { ...editingRowTarget.item, receiptId },
+                  });
+                } finally {
+                  setUploadingReceiptItemId(null);
+                }
+              }
+            }
+          }}
+          onClose={() => setCameraModalTarget(null)}
         />
       )}
     </div>

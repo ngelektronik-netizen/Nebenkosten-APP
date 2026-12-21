@@ -396,7 +396,7 @@ export const InfoChatPage: React.FC<InfoChatPageProps> = ({
 
             const { msg, date } = entry;
             const isMine = msg.senderUid === currentUid;
-            const canDelete = isAdmin || isMine;
+            const canDelete = isAdmin;
             const aptInfo = aptMap.get(msg.apartmentId);
             const avatarColor =
               msg.senderRole === 'admin'

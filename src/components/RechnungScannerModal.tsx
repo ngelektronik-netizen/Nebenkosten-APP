@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Camera, Check, FileUp, Loader2, X } from 'lucide-react';
 import type { AnalyzedInvoiceResult } from '../types/app';
+import { CameraScannerModal } from './CameraScannerModal';
 
 interface RechnungScannerModalProps {
   activeYear: number;
@@ -21,6 +22,7 @@ export const RechnungScannerModal: React.FC<RechnungScannerModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalyzedInvoiceResult | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const handleFileSelected = async (file: File | undefined) => {
     if (!file) return;
@@ -110,7 +112,7 @@ export const RechnungScannerModal: React.FC<RechnungScannerModalProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
             type="button"
-            onClick={() => cameraInputRef.current?.click()}
+            onClick={() => setCameraOpen(true)}
             disabled={loading}
             className="flex items-center justify-center gap-2 px-4 py-3 text-sm font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-50"
           >
@@ -276,6 +278,15 @@ export const RechnungScannerModal: React.FC<RechnungScannerModalProps> = ({
           </div>
         )}
       </div>
+      {cameraOpen && (
+        <CameraScannerModal
+          lang="tr"
+          title="Fatura Tara / Kamera"
+          defaultMode="document"
+          onCapture={(file) => handleFileSelected(file)}
+          onClose={() => setCameraOpen(false)}
+        />
+      )}
     </div>
   );
 };
