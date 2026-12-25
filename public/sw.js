@@ -1,5 +1,5 @@
 
-const CACHE_NAME = "nebenkosten-app-v4";
+const CACHE_NAME = "nebenkosten-app-v5";
 
 // Install: Neue Version sofort aktivieren
 self.addEventListener("install", (event) => {
