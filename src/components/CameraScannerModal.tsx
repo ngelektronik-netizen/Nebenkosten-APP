@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Camera,
   Check,
   FileText,
@@ -11,7 +12,11 @@ import {
   X,
 } from 'lucide-react';
 import type { Lang } from '../lib/i18n';
-import type { CaptureScanMode } from '../lib/receipts';
+import {
+  guessImageMimeType,
+  isSupportedImageFile,
+  type CaptureScanMode,
+} from '../lib/receipts';
 import { applyDocumentScannerPixels } from '../lib/presence';
 
 interface CameraScannerModalProps {
@@ -34,6 +39,8 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
   onClose,
 }) => {
   const de = lang === 'de';
+  const nativeCameraInputId = useId();
+  const galleryInputId = useId();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const nativeCameraInputRef = useRef<HTMLInputElement>(null);
@@ -44,6 +51,7 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [starting, setStarting] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
 
   const [rawBlob, setRawBlob] = useState<Blob | null>(null);
   const [rawPreviewUrl, setRawPreviewUrl] = useState<string | null>(null);
@@ -212,14 +220,46 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
     }
   };
 
-  const handleFileInput = (file: File | undefined) => {
-    if (!file || !file.type.startsWith('image/')) return;
-    handleCaptureBlob(file);
+  const handleFileInput = async (input: HTMLInputElement) => {
+    const file = input.files?.[0];
+    if (!file) return;
+    setFileError(null);
+    if (!isSupportedImageFile(file)) {
+      input.value = '';
+      setFileError(
+        de
+          ? 'Bitte wählen Sie eine gültige Bilddatei (JPG, PNG, WEBP, GIF).'
+          : 'Lütfen geçerli bir resim dosyası seçin (JPG, PNG, WEBP, GIF).'
+      );
+      return;
+    }
+    try {
+      // Read bytes into memory before clearing input.value so mobile browsers never invalidate the File
+      const buffer = await file.arrayBuffer();
+      const safeMime =
+        file.type && file.type.startsWith('image/')
+          ? file.type
+          : guessImageMimeType(file.name);
+      const clonedFile = new File([buffer], file.name || `foto_${Date.now()}.jpg`, {
+        type: safeMime,
+        lastModified: Date.now(),
+      });
+      handleCaptureBlob(clonedFile);
+    } catch {
+      setFileError(
+        de
+          ? 'Die ausgewählte Datei konnte nicht gelesen werden.'
+          : 'Seçilen dosya okunamadı. Lütfen başka bir resim deneyin.'
+      );
+    } finally {
+      input.value = '';
+    }
   };
 
   const handleRetake = () => {
     stopStream();
     setCameraError(null);
+    setFileError(null);
     setRawBlob(null);
     if (rawPreviewUrl) URL.revokeObjectURL(rawPreviewUrl);
     if (scannedPreviewUrl) URL.revokeObjectURL(scannedPreviewUrl);
@@ -231,12 +271,14 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
   const handleBackToChooser = () => {
     stopStream();
     setCameraError(null);
+    setFileError(null);
     setStarting(false);
     setSourceStep('choose');
   };
 
   const handleConfirm = async () => {
     if (!rawBlob) return;
+    setFileError(null);
     setSubmitting(true);
     try {
       const effectiveMode: CaptureScanMode = showFormatToggle ? scanMode : 'photo';
@@ -250,6 +292,14 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
           : new File([rawBlob], fileName, { type: rawBlob.type || 'image/jpeg' });
       await onCapture(file, effectiveMode);
       onClose();
+    } catch (err) {
+      setFileError(
+        err instanceof Error
+          ? err.message
+          : de
+            ? 'Das Bild konnte nicht hochgeladen werden.'
+            : 'Resim yüklenemedi. Lütfen tekrar deneyin.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -265,32 +315,37 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
       className="fixed inset-0 z-[70] bg-slate-950/85 flex items-center justify-center p-2 sm:p-4 no-print"
       onClick={onClose}
     >
-      <input
-        ref={nativeCameraInputRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        className="hidden"
-        onChange={(e) => {
-          handleFileInput(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
-      <input
-        ref={galleryInputRef}
-        type="file"
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => {
-          handleFileInput(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
-
       <div
-        className="bg-white rounded-2xl border border-slate-200 w-full max-w-2xl max-h-[94dvh] flex flex-col overflow-hidden shadow-2xl"
+        className={`bg-white rounded-2xl border border-slate-200 w-full max-w-2xl max-h-[88dvh] flex flex-col overflow-hidden shadow-2xl ${
+          rawPreviewUrl || sourceStep === 'camera' ? 'h-[86dvh] sm:h-[82dvh]' : ''
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
+        {/* File inputs MUST stay inside the stopPropagation container so synthetic clicks do not trigger backdrop onClose */}
+        <input
+          id={nativeCameraInputId}
+          ref={nativeCameraInputRef}
+          type="file"
+          accept="image/*,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif,.heic,.heif"
+          capture="environment"
+          className="sr-only"
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            void handleFileInput(e.currentTarget);
+          }}
+        />
+        <input
+          id={galleryInputId}
+          ref={galleryInputRef}
+          type="file"
+          accept="image/*,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif,.heic,.heif"
+          className="sr-only"
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            void handleFileInput(e.currentTarget);
+          }}
+        />
+
         {/* Header */}
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 bg-slate-50 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -343,20 +398,35 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
           </div>
         )}
 
+        {/* Inline file/upload error */}
+        {fileError && (
+          <div className="mx-4 mt-3 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2 shrink-0">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span className="flex-1">{fileError}</span>
+          </div>
+        )}
+
         {/* Source Chooser / Live Viewfinder / Captured Preview */}
         <div
-          className={`relative flex-1 flex items-center justify-center overflow-hidden ${
+          className={`relative flex-1 min-h-0 flex items-center justify-center overflow-hidden ${
             sourceStep === 'choose' && !rawPreviewUrl
-              ? 'bg-white min-h-[240px] sm:min-h-[260px]'
-              : 'bg-slate-950 min-h-[260px] sm:min-h-[360px]'
+              ? 'bg-white overflow-y-auto'
+              : 'bg-slate-950'
           }`}
         >
           {rawPreviewUrl ? (
-            <div className="relative w-full h-full flex items-center justify-center p-2">
+            <div className="relative w-full h-full min-h-[160px] flex items-center justify-center p-2 sm:p-3 overflow-hidden">
               <img
                 src={activePreview || rawPreviewUrl}
                 alt="Preview"
-                className="max-h-[58dvh] max-w-full object-contain rounded-lg shadow-lg bg-white"
+                onError={() => {
+                  setFileError(
+                    de
+                      ? 'Dieses Bildformat wird vom Browser nicht unterstützt (z.B. HEIC). Bitte JPG oder PNG wählen.'
+                      : 'Bu resim formatı tarayıcıda açılamadı (ör. HEIC). Lütfen JPG veya PNG seçin.'
+                  );
+                }}
+                className="max-h-full max-w-full w-auto h-auto object-contain rounded-lg shadow-lg bg-white"
               />
               {showFormatToggle && scanMode === 'document' && processingScan && (
                 <div className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/85 text-white text-[11px] font-semibold">
@@ -386,7 +456,10 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-lg mx-auto">
                 <button
                   type="button"
-                  onClick={() => setSourceStep('camera')}
+                  onClick={() => {
+                    setFileError(null);
+                    setSourceStep('camera');
+                  }}
                   className="group flex flex-col items-center justify-center gap-2.5 p-6 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:border-slate-900 hover:bg-slate-900 hover:text-white transition-all cursor-pointer"
                 >
                   <span className="w-14 h-14 rounded-2xl bg-slate-900 text-white group-hover:bg-white group-hover:text-slate-900 flex items-center justify-center shadow-sm transition-colors">
@@ -402,10 +475,9 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => galleryInputRef.current?.click()}
-                  className="group flex flex-col items-center justify-center gap-2.5 p-6 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:border-emerald-600 hover:bg-emerald-600 hover:text-white transition-all cursor-pointer"
+                <label
+                  htmlFor={galleryInputId}
+                  className="group flex flex-col items-center justify-center gap-2.5 p-6 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:border-emerald-600 hover:bg-emerald-600 hover:text-white transition-all cursor-pointer select-none"
                 >
                   <span className="w-14 h-14 rounded-2xl bg-emerald-600 text-white group-hover:bg-white group-hover:text-emerald-700 flex items-center justify-center shadow-sm transition-colors">
                     <Upload className="w-7 h-7" />
@@ -418,7 +490,7 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
                       ? 'Bild aus Ordner oder Galerie wählen'
                       : 'Klasörden veya galeriden resim seç'}
                   </span>
-                </button>
+                </label>
               </div>
             </div>
           ) : cameraError ? (
@@ -428,22 +500,20 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
                 {cameraError}
               </p>
               <div className="flex flex-col sm:flex-row items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => nativeCameraInputRef.current?.click()}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700"
+                <label
+                  htmlFor={nativeCameraInputId}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 cursor-pointer select-none"
                 >
                   <Camera className="w-4 h-4" />
                   {de ? 'Kamera öffnen' : 'Kamerayı Aç'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => galleryInputRef.current?.click()}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold bg-white text-slate-900 rounded-lg hover:bg-slate-100"
+                </label>
+                <label
+                  htmlFor={galleryInputId}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold bg-white text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer select-none"
                 >
                   <Upload className="w-4 h-4" />
                   {de ? 'Datei wählen' : 'Dosya Seç'}
-                </button>
+                </label>
               </div>
             </div>
           ) : (
@@ -473,14 +543,14 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
         </div>
 
         {/* Footer Controls */}
-        <div className="px-4 py-3 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="px-3 sm:px-4 py-3 bg-white border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
           {rawPreviewUrl ? (
             <>
               <button
                 type="button"
                 disabled={submitting}
                 onClick={handleRetake}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border border-slate-300 text-slate-800 rounded-xl hover:bg-slate-100 disabled:opacity-50 shrink-0"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 {de ? 'Neu wählen' : 'Tekrar Seç'}
@@ -489,7 +559,7 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
                 type="button"
                 disabled={submitting || (showFormatToggle && scanMode === 'document' && processingScan)}
                 onClick={() => void handleConfirm()}
-                className={`inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold text-white rounded-lg disabled:opacity-50 ${
+                className={`inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-xs sm:text-sm font-bold text-white rounded-xl shadow-md disabled:opacity-50 shrink-0 ${
                   showFormatToggle && scanMode === 'document'
                     ? 'bg-red-600 hover:bg-red-700'
                     : 'bg-emerald-600 hover:bg-emerald-700'
@@ -501,14 +571,14 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
                   <Check className="w-4 h-4" />
                 )}
                 {confirmLabel
-                  ? confirmLabel
+                  ? `OK · ${confirmLabel}`
                   : scanMode === 'document'
                     ? de
-                      ? 'Als PDF speichern'
-                      : 'PDF Olarak Kaydet'
+                      ? 'OK · Als PDF speichern'
+                      : 'OK · PDF Olarak Kaydet'
                     : de
-                      ? 'Als JPEG speichern'
-                      : 'JPEG Olarak Kaydet'}
+                      ? 'OK · Als JPEG speichern'
+                      : 'OK · JPEG Olarak Kaydet'}
               </button>
             </>
           ) : sourceStep === 'choose' ? (
@@ -532,16 +602,15 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>{de ? 'Zurück' : 'Geri'}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => galleryInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-100"
+                <label
+                  htmlFor={galleryInputId}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-100 cursor-pointer select-none"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">
                     {de ? 'Datei' : 'Dosya'}
                   </span>
-                </button>
+                </label>
                 <button
                   type="button"
                   onClick={() =>

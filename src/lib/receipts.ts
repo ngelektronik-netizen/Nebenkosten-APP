@@ -35,6 +35,25 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+const IMAGE_EXTENSION_RE = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i;
+
+export function isSupportedImageFile(file: File): boolean {
+  if (file.type && file.type.startsWith('image/')) return true;
+  return IMAGE_EXTENSION_RE.test(file.name || '');
+}
+
+export function guessImageMimeType(fileName: string): string {
+  const lower = (fileName || '').toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  if (lower.endsWith('.avif')) return 'image/avif';
+  if (lower.endsWith('.heic')) return 'image/heic';
+  if (lower.endsWith('.heif')) return 'image/heif';
+  return 'image/jpeg';
+}
+
 /**
  * Compresses an uploaded/camera image file to a readable JPEG data URL
  * guaranteed to fit inside the Firestore receipt document limit.
@@ -44,7 +63,7 @@ export async function compressReceiptImage(
   file: File,
   options?: { scanMode?: CaptureScanMode }
 ): Promise<{ dataUrl: string; mimeType: 'image/jpeg' }> {
-  if (!file.type.startsWith('image/')) {
+  if (!isSupportedImageFile(file)) {
     throw new Error('Lütfen geçerli bir resim dosyası seçin.');
   }
 

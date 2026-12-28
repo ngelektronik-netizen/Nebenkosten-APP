@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Camera, Check, FileUp, Loader2, X } from 'lucide-react';
 import type { AnalyzedInvoiceResult } from '../types/app';
+import { guessImageMimeType, isSupportedImageFile } from '../lib/receipts';
 import { CameraScannerModal } from './CameraScannerModal';
 
 interface RechnungScannerModalProps {
@@ -28,7 +29,8 @@ export const RechnungScannerModal: React.FC<RechnungScannerModalProps> = ({
     if (!file) return;
     setError(null);
     setResult(null);
-    setSelectedFile(file.type.startsWith('image/') ? file : null);
+    const isImg = isSupportedImageFile(file);
+    setSelectedFile(isImg ? file : null);
     setLoading(true);
 
     try {
@@ -39,14 +41,19 @@ export const RechnungScannerModal: React.FC<RechnungScannerModalProps> = ({
         reader.readAsDataURL(file);
       });
 
-      if (file.type.startsWith('image/')) {
+      if (isImg) {
         setPreviewUrl(dataUrl);
       } else {
         setPreviewUrl(null);
       }
 
       const base64Data = dataUrl.split(',')[1] || '';
-      const mimeType = file.type || 'image/jpeg';
+      const mimeType =
+        file.type && file.type.startsWith('image/')
+          ? file.type
+          : isImg
+            ? guessImageMimeType(file.name)
+            : file.type || 'image/jpeg';
 
       const resp = await fetch('/api/analyze-rechnung', {
         method: 'POST',

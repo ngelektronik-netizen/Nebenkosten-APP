@@ -56,7 +56,12 @@ import {
   round2,
 } from '../lib/nebenkostenLayout';
 import { type Lang, localizeCostLabel, useT } from '../lib/i18n';
-import { deleteReceiptPhoto, uploadReceiptPhoto, type CaptureScanMode } from '../lib/receipts';
+import {
+  deleteReceiptPhoto,
+  isSupportedImageFile,
+  uploadReceiptPhoto,
+  type CaptureScanMode,
+} from '../lib/receipts';
 import { ColorPopover, type ColorScope } from './ColorPopover';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
 import { RechnungScannerModal } from './RechnungScannerModal';
@@ -752,7 +757,7 @@ export const NebenkostenPage: React.FC<NebenkostenPageProps> = ({
           : 'daire';
 
     let uploadedReceiptId: string | undefined;
-    if (sourceFile && sourceFile.type.startsWith('image/')) {
+    if (sourceFile && isSupportedImageFile(sourceFile)) {
       try {
         uploadedReceiptId = await uploadReceiptPhoto({
           source: 'nebenkosten',

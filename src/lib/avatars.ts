@@ -1,5 +1,6 @@
 import { deleteDoc, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db, OperationType, handleFirestoreError } from './firebase';
+import { isSupportedImageFile } from './receipts';
 
 export const PRESET_AVATAR_EMOJIS = [
   '🏠',
@@ -33,7 +34,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 export async function compressAvatarImage(file: File): Promise<string> {
-  if (!file.type.startsWith('image/')) {
+  if (!isSupportedImageFile(file)) {
     throw new Error('Lütfen bir resim dosyası seçin.');
   }
   const raw = await readFileAsDataUrl(file);
