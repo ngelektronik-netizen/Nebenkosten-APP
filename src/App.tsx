@@ -1628,10 +1628,13 @@ export default function App() {
     window.location.reload();
   };
 
-  const handleSendInfoMessage = async (text: string) => {
+  const handleSendInfoMessage = async (
+    text: string,
+    attachment?: { imageDataUrl: string; mimeType: 'image/jpeg' | 'image/png' | 'image/webp' }
+  ) => {
     if (!user || !hasAppAccess) return;
     const cleanText = text.trim().slice(0, 1500);
-    if (!cleanText) return;
+    if (!cleanText && !attachment?.imageDataUrl) return;
     const id = `m_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const senderName = (
       isAdmin
@@ -1645,6 +1648,12 @@ export default function App() {
       await setDoc(doc(db, 'infoMessages', id), {
         id,
         text: cleanText,
+        ...(attachment?.imageDataUrl
+          ? {
+              imageDataUrl: attachment.imageDataUrl,
+              mimeType: attachment.mimeType,
+            }
+          : {}),
         senderUid: user.uid,
         senderName,
         senderRole: isAdmin ? 'admin' : 'member',

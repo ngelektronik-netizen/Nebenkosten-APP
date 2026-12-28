@@ -162,11 +162,13 @@
     },
     "InfoMessage": {
       "title": "InfoMessage",
-      "description": "Shared real-time Info chatroom message posted by building admin or approved members.",
+      "description": "Shared real-time Info chatroom message posted by building admin or approved members, with optional proof photo attachment.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "text": { "type": "string", "maxLength": 1500 },
+        "imageDataUrl": { "type": "string", "maxLength": 750000 },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"], "maxLength": 32 },
         "senderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderName": { "type": "string", "maxLength": 100 },
         "senderRole": { "type": "string", "enum": ["admin", "member"], "maxLength": 20 },

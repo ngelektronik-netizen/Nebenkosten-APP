@@ -178,9 +178,24 @@ service cloud.firestore {
 
     function isValidInfoMessage(data) {
       return data.keys().hasAll(['id', 'text', 'senderUid', 'senderName', 'senderRole', 'apartmentId', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'text', 'senderUid', 'senderName', 'senderRole', 'apartmentId', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'text', 'imageDataUrl', 'mimeType', 'senderUid', 'senderName', 'senderRole', 'apartmentId', 'createdAt']) &&
         isValidId(data.id) &&
-        data.text is string && data.text.size() >= 1 && data.text.size() <= 1500 &&
+        data.text is string && data.text.size() <= 1500 &&
+        (data.text.size() >= 1 || ('imageDataUrl' in data && data.imageDataUrl is string && data.imageDataUrl.size() >= 30)) &&
+        (!('imageDataUrl' in data) || (
+          data.imageDataUrl is string &&
+          data.imageDataUrl.size() >= 30 &&
+          data.imageDataUrl.size() <= 750000 &&
+          data.imageDataUrl.split(',')[0] in ['data:image/jpeg;base64', 'data:image/png;base64', 'data:image/webp;base64'] &&
+          'mimeType' in data &&
+          data.mimeType is string &&
+          data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        )) &&
+        (!('mimeType' in data) || (
+          data.mimeType is string &&
+          data.mimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
+          'imageDataUrl' in data
+        )) &&
         isValidId(data.senderUid) &&
         data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
         data.senderRole is string && data.senderRole in ['admin', 'member'] &&

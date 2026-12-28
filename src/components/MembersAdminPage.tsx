@@ -33,6 +33,7 @@ import {
   saveMemberAvatarPhoto,
 } from '../lib/avatars';
 import { ColorPopover, type ColorScope } from './ColorPopover';
+import { CameraScannerModal } from './CameraScannerModal';
 
 interface MembersAdminPageProps {
   lang: Lang;
@@ -130,6 +131,7 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
   const [savingAvatar, setSavingAvatar] = useState(false);
   const [avatarFeedback, setAvatarFeedback] = useState<string | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [avatarCameraOpen, setAvatarCameraOpen] = useState(false);
 
   const myAvatar = avatars[currentUid];
   const myDisplayName = isAdmin
@@ -263,7 +265,7 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
           <button
             type="button"
             disabled={savingAvatar}
-            onClick={() => avatarFileInputRef.current?.click()}
+            onClick={() => setAvatarCameraOpen(true)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-50"
           >
             {savingAvatar ? (
@@ -1606,6 +1608,17 @@ export const MembersAdminPage: React.FC<MembersAdminPageProps> = ({
             resetCellStylesBatch(keys);
           }}
           onClose={() => setActiveColorTarget(null)}
+        />
+      )}
+      {avatarCameraOpen && (
+        <CameraScannerModal
+          lang={lang}
+          title={de ? 'Profilbild aufnehmen oder wählen' : 'Profil Fotoğrafı Çek veya Seç'}
+          defaultMode="photo"
+          showFormatToggle={false}
+          confirmLabel={de ? 'Als Profilbild speichern' : 'Profil Fotoğrafı Yap'}
+          onCapture={(file) => handleAvatarFileSelected(file)}
+          onClose={() => setAvatarCameraOpen(false)}
         />
       )}
     </div>

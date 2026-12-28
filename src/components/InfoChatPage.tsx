@@ -1,5 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { MessageSquare, Palette, Send, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  Camera,
+  Download,
+  Loader2,
+  MessageSquare,
+  Palette,
+  Send,
+  ShieldCheck,
+  Trash2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import type {
   BuildingConfig,
   CellStyleOverride,
@@ -7,6 +19,8 @@ import type {
   MemberAvatar,
 } from '../types/app';
 import { type Lang, useT } from '../lib/i18n';
+import { compressReceiptImage, type CaptureScanMode } from '../lib/receipts';
+import { CameraScannerModal } from './CameraScannerModal';
 import { ColorPopover } from './ColorPopover';
 
 interface InfoChatPageProps {
@@ -17,7 +31,10 @@ interface InfoChatPageProps {
   building: BuildingConfig;
   messages: InfoMessage[];
   avatars?: Record<string, MemberAvatar>;
-  onSendMessage: (text: string) => Promise<void>;
+  onSendMessage: (
+    text: string,
+    attachment?: { imageDataUrl: string; mimeType: 'image/jpeg' | 'image/png' | 'image/webp' }
+  ) => Promise<void>;
   onDeleteMessage: (messageId: string) => Promise<void>;
   cellStyles?: Record<string, CellStyleOverride>;
   onSaveCellStyles?: (next: Record<string, CellStyleOverride>) => Promise<void>;
@@ -63,6 +80,19 @@ export const InfoChatPage: React.FC<InfoChatPageProps> = ({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [processingAttachment, setProcessingAttachment] = useState(false);
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    imageDataUrl: string;
+    mimeType: 'image/jpeg';
+    scanMode: CaptureScanMode;
+  } | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{
+    url: string;
+    senderName: string;
+    caption: string;
+  } | null>(null);
+  const [lightboxZoom, setLightboxZoom] = useState(1);
 
   const [activePaletteSection, setActivePaletteSection] =
     useState<InfoSectionKey | null>(null);
@@ -122,6 +152,18 @@ export const InfoChatPage: React.FC<InfoChatPageProps> = ({
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightboxImage(null);
+        setLightboxZoom(1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxImage]);
+
   const formatDayLabel = (d: Date | null): string => {
     if (!d) return de ? 'Heute' : 'Bugün';
     const today = new Date();
@@ -150,15 +192,43 @@ export const InfoChatPage: React.FC<InfoChatPageProps> = ({
     });
   };
 
+  const handleCaptureAttachment = async (file: File, scanMode: CaptureScanMode) => {
+    setError(null);
+    setProcessingAttachment(true);
+    try {
+      const { dataUrl, mimeType } = await compressReceiptImage(file, { scanMode });
+      setPendingAttachment({ imageDataUrl: dataUrl, mimeType, scanMode });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : de
+            ? 'Foto konnte nicht verarbeitet werden.'
+            : 'Fotoğraf işlenemedi.'
+      );
+    } finally {
+      setProcessingAttachment(false);
+    }
+  };
+
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const clean = draft.trim();
-    if (!clean || sending) return;
+    if ((!clean && !pendingAttachment) || sending || processingAttachment) return;
     setError(null);
     setSending(true);
     try {
-      await onSendMessage(clean.slice(0, 1500));
+      await onSendMessage(
+        clean.slice(0, 1500),
+        pendingAttachment
+          ? {
+              imageDataUrl: pendingAttachment.imageDataUrl,
+              mimeType: pendingAttachment.mimeType,
+            }
+          : undefined
+      );
       setDraft('');
+      setPendingAttachment(null);
     } catch (err) {
       setError(
         err instanceof Error
@@ -485,13 +555,45 @@ export const InfoChatPage: React.FC<InfoChatPageProps> = ({
                     style={getStyle(
                       isMine ? 'info:bubble:mine' : 'info:bubble:other'
                     )}
-                    className={`group relative rounded-2xl px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
+                    className={`group relative rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
+                      msg.imageDataUrl ? 'p-1.5' : 'px-3.5 py-2'
+                    } ${
                       isMine
                         ? 'bg-slate-900 text-white rounded-br-sm'
                         : 'bg-white text-slate-900 border border-slate-200 rounded-bl-sm'
                     } ${activePaletteSection ? 'cursor-pointer hover:ring-1 hover:ring-amber-400' : ''}`}
                   >
-                    {msg.text}
+                    {msg.imageDataUrl && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          if (activePaletteSection) return;
+                          e.stopPropagation();
+                          setLightboxZoom(1);
+                          setLightboxImage({
+                            url: msg.imageDataUrl!,
+                            senderName: msg.senderName,
+                            caption: msg.text,
+                          });
+                        }}
+                        className="block relative overflow-hidden rounded-xl cursor-zoom-in group/img"
+                        title={de ? 'Bild vergrößern' : 'Resmi büyüt'}
+                      >
+                        <img
+                          src={msg.imageDataUrl}
+                          alt={msg.text || (de ? 'Nachweis-Foto' : 'Kanıt fotoğrafı')}
+                          className="max-h-64 w-auto max-w-full rounded-xl object-cover bg-slate-100"
+                        />
+                        <span className="absolute bottom-2 right-2 p-1 rounded-full bg-slate-900/70 text-white opacity-0 group-hover/img:opacity-100 transition-opacity">
+                          <ZoomIn className="w-3.5 h-3.5" />
+                        </span>
+                      </button>
+                    )}
+                    {msg.text && (
+                      <div className={msg.imageDataUrl ? 'px-2 pt-1.5 pb-1' : ''}>
+                        {msg.text}
+                      </div>
+                    )}
                   </div>
 
                   {/* Inline delete control */}
@@ -588,7 +690,55 @@ export const InfoChatPage: React.FC<InfoChatPageProps> = ({
             {error}
           </div>
         )}
+        {pendingAttachment && (
+          <div className="flex items-center gap-2.5 p-2 rounded-xl bg-slate-50 border border-slate-200">
+            <img
+              src={pendingAttachment.imageDataUrl}
+              alt={de ? 'Anhang-Vorschau' : 'Ek önizleme'}
+              className="w-12 h-12 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-semibold text-slate-800 truncate">
+                {pendingAttachment.scanMode === 'document'
+                  ? de
+                    ? 'Gescanntes Dokument als Nachweis'
+                    : 'Taranmış belge (kanıt)'
+                  : de
+                    ? 'Foto als Nachweis angehängt'
+                    : 'Kanıt fotoğrafı eklendi'}
+              </p>
+              <p className="text-[10px] text-slate-500">
+                {de ? 'Optional Text hinzufügen & senden' : 'İsteğe bağlı açıklama yazıp gönderin'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPendingAttachment(null)}
+              aria-label={de ? 'Anhang entfernen' : 'Eki kaldır'}
+              className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         <div className="flex items-end gap-2">
+          <button
+            type="button"
+            disabled={sending || processingAttachment}
+            onClick={(e) => {
+              e.stopPropagation();
+              setCameraOpen(true);
+            }}
+            title={de ? 'Foto / Nachweis hinzufügen' : 'Fotoğraf / Kanıt Ekle'}
+            aria-label={de ? 'Foto / Nachweis hinzufügen' : 'Fotoğraf / Kanıt Ekle'}
+            className="inline-flex items-center justify-center p-2.5 text-slate-700 bg-slate-100 border border-slate-300 rounded-xl hover:bg-slate-200 disabled:opacity-40 transition-colors shrink-0"
+          >
+            {processingAttachment ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Camera className="w-4 h-4" />
+            )}
+          </button>
           <textarea
             rows={1}
             maxLength={1500}
@@ -600,12 +750,18 @@ export const InfoChatPage: React.FC<InfoChatPageProps> = ({
                 handleSubmit();
               }
             }}
-            placeholder={t.infoPlaceholder}
+            placeholder={
+              pendingAttachment
+                ? de
+                  ? 'Beschreibung zum Nachweis (optional)...'
+                  : 'Kanıt için açıklama (isteğe bağlı)...'
+                : t.infoPlaceholder
+            }
             className="flex-1 min-w-0 resize-none px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl bg-slate-50 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 max-h-32"
           />
           <button
             type="submit"
-            disabled={sending || !draft.trim()}
+            disabled={sending || processingAttachment || (!draft.trim() && !pendingAttachment)}
             className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-semibold bg-slate-900 text-white rounded-xl hover:bg-slate-800 disabled:opacity-40 transition-colors shrink-0"
           >
             <Send className="w-4 h-4" />
@@ -613,6 +769,98 @@ export const InfoChatPage: React.FC<InfoChatPageProps> = ({
           </button>
         </div>
       </form>
+
+      {cameraOpen && (
+        <CameraScannerModal
+          lang={lang}
+          title={de ? 'Nachweis-Foto für Chat' : 'Sohbet için Kanıt Fotoğrafı'}
+          defaultMode="photo"
+          confirmLabel={de ? 'Als Nachweis anhängen' : 'Kanıt Olarak Ekle'}
+          onCapture={(file, scanMode) => handleCaptureAttachment(file, scanMode)}
+          onClose={() => setCameraOpen(false)}
+        />
+      )}
+
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-[75] bg-slate-950/88 flex flex-col p-3 sm:p-5 no-print"
+          onClick={() => {
+            setLightboxImage(null);
+            setLightboxZoom(1);
+          }}
+        >
+          <div
+            className="flex items-center justify-between gap-2 pb-3 text-white shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="min-w-0">
+              <p className="text-sm font-bold truncate">{lightboxImage.senderName}</p>
+              {lightboxImage.caption && (
+                <p className="text-xs text-slate-300 truncate">{lightboxImage.caption}</p>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setLightboxZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                title={de ? 'Verkleinern' : 'Küçült'}
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxZoom(1)}
+                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold tabular-nums"
+              >
+                {Math.round(lightboxZoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
+                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                title={de ? 'Vergrößern' : 'Büyüt'}
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              <a
+                href={lightboxImage.url}
+                download={`nachweis_${Date.now()}.jpg`}
+                className="p-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white"
+                title={de ? 'Herunterladen' : 'İndir'}
+              >
+                <Download className="w-4 h-4" />
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  setLightboxImage(null);
+                  setLightboxZoom(1);
+                }}
+                aria-label={de ? 'Schließen' : 'Kapat'}
+                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="flex-1 min-h-0 overflow-auto flex items-center justify-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={lightboxImage.url}
+              alt={lightboxImage.caption || (de ? 'Nachweis-Foto' : 'Kanıt fotoğrafı')}
+              onClick={() => setLightboxZoom((z) => (z > 1 ? 1 : 2))}
+              style={{ transform: `scale(${lightboxZoom})`, transformOrigin: 'center center' }}
+              className={`max-h-full max-w-full object-contain rounded-lg transition-transform duration-150 bg-white ${
+                lightboxZoom > 1 ? 'cursor-zoom-out' : 'cursor-zoom-in'
+              }`}
+            />
+          </div>
+        </div>
+      )}
 
       {activeColorTarget && (
         <ColorPopover

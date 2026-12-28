@@ -18,6 +18,8 @@ interface CameraScannerModalProps {
   lang: Lang;
   title?: string;
   defaultMode?: CaptureScanMode;
+  confirmLabel?: string;
+  showFormatToggle?: boolean;
   onCapture: (file: File, scanMode: CaptureScanMode) => void | Promise<void>;
   onClose: () => void;
 }
@@ -26,6 +28,8 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
   lang,
   title,
   defaultMode = 'document',
+  confirmLabel,
+  showFormatToggle = true,
   onCapture,
   onClose,
 }) => {
@@ -35,9 +39,10 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
   const nativeCameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
 
+  const [sourceStep, setSourceStep] = useState<'choose' | 'camera'>('choose');
   const [scanMode, setScanMode] = useState<CaptureScanMode>(defaultMode);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
-  const [starting, setStarting] = useState(true);
+  const [starting, setStarting] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
   const [rawBlob, setRawBlob] = useState<Blob | null>(null);
@@ -100,13 +105,15 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
   );
 
   useEffect(() => {
-    if (!rawPreviewUrl) {
+    if (sourceStep === 'camera' && !rawPreviewUrl) {
       void startCamera(facingMode);
+    } else {
+      stopStream();
     }
     return () => {
       stopStream();
     };
-  }, [facingMode, rawPreviewUrl, startCamera, stopStream]);
+  }, [sourceStep, facingMode, rawPreviewUrl, startCamera, stopStream]);
 
   useEffect(() => {
     return () => {
@@ -181,9 +188,11 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
         if (prev) URL.revokeObjectURL(prev);
         return null;
       });
-      void buildScannedPreview(url);
+      if (showFormatToggle) {
+        void buildScannedPreview(url);
+      }
     },
-    [buildScannedPreview, stopStream]
+    [buildScannedPreview, showFormatToggle, stopStream]
   );
 
   const handleShutter = async () => {
@@ -209,29 +218,37 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
   };
 
   const handleRetake = () => {
+    stopStream();
+    setCameraError(null);
     setRawBlob(null);
     if (rawPreviewUrl) URL.revokeObjectURL(rawPreviewUrl);
     if (scannedPreviewUrl) URL.revokeObjectURL(scannedPreviewUrl);
     setRawPreviewUrl(null);
     setScannedPreviewUrl(null);
+    setSourceStep('choose');
+  };
+
+  const handleBackToChooser = () => {
+    stopStream();
+    setCameraError(null);
+    setStarting(false);
+    setSourceStep('choose');
   };
 
   const handleConfirm = async () => {
     if (!rawBlob) return;
     setSubmitting(true);
     try {
-      const ext = scanMode === 'document' ? 'pdf' : 'jpg';
+      const effectiveMode: CaptureScanMode = showFormatToggle ? scanMode : 'photo';
       const fileName =
-        scanMode === 'document'
+        effectiveMode === 'document'
           ? `scan_${Date.now()}.jpg`
           : `foto_${Date.now()}.jpg`;
-      // Note: image file is processed by compressReceiptImage({ scanMode }) and archived as .pdf or .jpg
       const file =
         rawBlob instanceof File
           ? rawBlob
           : new File([rawBlob], fileName, { type: rawBlob.type || 'image/jpeg' });
-      void ext;
-      await onCapture(file, scanMode);
+      await onCapture(file, effectiveMode);
       onClose();
     } finally {
       setSubmitting(false);
@@ -239,7 +256,9 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
   };
 
   const activePreview =
-    scanMode === 'document' && scannedPreviewUrl ? scannedPreviewUrl : rawPreviewUrl;
+    showFormatToggle && scanMode === 'document' && scannedPreviewUrl
+      ? scannedPreviewUrl
+      : rawPreviewUrl;
 
   return (
     <div
@@ -291,39 +310,47 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
         </div>
 
         {/* Mode Toggle: Dokument/Rechnung (Scanner -> PDF) vs Normal Foto (JPEG) */}
-        <div className="px-4 py-2.5 bg-slate-100 border-b border-slate-200 flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setScanMode('document')}
-            className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-bold border transition-colors ${
-              scanMode === 'document'
-                ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-            }`}
-          >
-            <FileText className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              {de ? 'Dokument / Rechnung (Scanner → PDF)' : 'Belge / Fatura (Tarayıcı → PDF)'}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setScanMode('photo')}
-            className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-bold border transition-colors ${
-              scanMode === 'photo'
-                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-            }`}
-          >
-            <ImageIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              {de ? 'Normal Foto (JPEG)' : 'Normal Fotoğraf (JPEG)'}
-            </span>
-          </button>
-        </div>
+        {showFormatToggle && (
+          <div className="px-4 py-2.5 bg-slate-100 border-b border-slate-200 flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setScanMode('document')}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-bold border transition-colors ${
+                scanMode === 'document'
+                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {de ? 'Dokument / Rechnung (Scanner → PDF)' : 'Belge / Fatura (Tarayıcı → PDF)'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setScanMode('photo')}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-bold border transition-colors ${
+                scanMode === 'photo'
+                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {de ? 'Normal Foto (JPEG)' : 'Normal Fotoğraf (JPEG)'}
+              </span>
+            </button>
+          </div>
+        )}
 
-        {/* Live Viewfinder / Captured Preview */}
-        <div className="relative flex-1 min-h-[260px] sm:min-h-[360px] bg-slate-950 flex items-center justify-center overflow-hidden">
+        {/* Source Chooser / Live Viewfinder / Captured Preview */}
+        <div
+          className={`relative flex-1 flex items-center justify-center overflow-hidden ${
+            sourceStep === 'choose' && !rawPreviewUrl
+              ? 'bg-white min-h-[240px] sm:min-h-[260px]'
+              : 'bg-slate-950 min-h-[260px] sm:min-h-[360px]'
+          }`}
+        >
           {rawPreviewUrl ? (
             <div className="relative w-full h-full flex items-center justify-center p-2">
               <img
@@ -331,21 +358,68 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
                 alt="Preview"
                 className="max-h-[58dvh] max-w-full object-contain rounded-lg shadow-lg bg-white"
               />
-              {scanMode === 'document' && processingScan && (
+              {showFormatToggle && scanMode === 'document' && processingScan && (
                 <div className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/85 text-white text-[11px] font-semibold">
                   <Loader2 className="w-3 h-3 animate-spin" />
                   {de ? 'Scanner-Filter wird angewendet...' : 'Tarayıcı filtresi uygulanıyor...'}
                 </div>
               )}
-              <span
-                className={`absolute top-3 left-3 px-2.5 py-1 rounded-full text-[10px] font-bold shadow ${
-                  scanMode === 'document'
-                    ? 'bg-red-600 text-white'
-                    : 'bg-emerald-600 text-white'
-                }`}
-              >
-                {scanMode === 'document' ? 'SCAN → PDF' : 'JPEG'}
-              </span>
+              {showFormatToggle && (
+                <span
+                  className={`absolute top-3 left-3 px-2.5 py-1 rounded-full text-[10px] font-bold shadow ${
+                    scanMode === 'document'
+                      ? 'bg-red-600 text-white'
+                      : 'bg-emerald-600 text-white'
+                  }`}
+                >
+                  {scanMode === 'document' ? 'SCAN → PDF' : 'JPEG'}
+                </span>
+              )}
+            </div>
+          ) : sourceStep === 'choose' ? (
+            <div className="w-full p-5 sm:p-7 space-y-4">
+              <p className="text-center text-xs sm:text-sm font-medium text-slate-600">
+                {de
+                  ? 'Wie möchten Sie das Bild hinzufügen?'
+                  : 'Resmi nasıl eklemek istersiniz?'}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-lg mx-auto">
+                <button
+                  type="button"
+                  onClick={() => setSourceStep('camera')}
+                  className="group flex flex-col items-center justify-center gap-2.5 p-6 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:border-slate-900 hover:bg-slate-900 hover:text-white transition-all cursor-pointer"
+                >
+                  <span className="w-14 h-14 rounded-2xl bg-slate-900 text-white group-hover:bg-white group-hover:text-slate-900 flex items-center justify-center shadow-sm transition-colors">
+                    <Camera className="w-7 h-7" />
+                  </span>
+                  <span className="text-sm sm:text-base font-bold">
+                    {de ? 'Kamera' : 'Kamera'}
+                  </span>
+                  <span className="text-[11px] opacity-75 text-center">
+                    {de
+                      ? 'Foto direkt mit der Kamera aufnehmen'
+                      : 'Kamerayla doğrudan fotoğraf çek'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => galleryInputRef.current?.click()}
+                  className="group flex flex-col items-center justify-center gap-2.5 p-6 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:border-emerald-600 hover:bg-emerald-600 hover:text-white transition-all cursor-pointer"
+                >
+                  <span className="w-14 h-14 rounded-2xl bg-emerald-600 text-white group-hover:bg-white group-hover:text-emerald-700 flex items-center justify-center shadow-sm transition-colors">
+                    <Upload className="w-7 h-7" />
+                  </span>
+                  <span className="text-sm sm:text-base font-bold">
+                    {de ? 'Datei' : 'Dosya'}
+                  </span>
+                  <span className="text-[11px] opacity-75 text-center">
+                    {de
+                      ? 'Bild aus Ordner oder Galerie wählen'
+                      : 'Klasörden veya galeriden resim seç'}
+                  </span>
+                </button>
+              </div>
             </div>
           ) : cameraError ? (
             <div className="p-6 text-center max-w-sm space-y-4">
@@ -381,7 +455,7 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
                 autoPlay
                 className="w-full h-full max-h-[58dvh] object-contain"
               />
-              {scanMode === 'document' && !starting && (
+              {showFormatToggle && scanMode === 'document' && !starting && (
                 <div className="pointer-events-none absolute inset-5 sm:inset-8 border-2 border-dashed border-white/70 rounded-xl shadow-[0_0_0_9999px_rgba(2,6,23,0.22)]">
                   <span className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap px-2 py-0.5 rounded bg-slate-900/75 text-white text-[10px] font-semibold">
                     {de ? 'Rechnung in den Rahmen legen' : 'Faturayı çerçeve içine hizalayın'}
@@ -409,14 +483,14 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-100 disabled:opacity-50"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                {de ? 'Nochmal aufnehmen' : 'Tekrar Çek'}
+                {de ? 'Neu wählen' : 'Tekrar Seç'}
               </button>
               <button
                 type="button"
-                disabled={submitting || processingScan}
+                disabled={submitting || (showFormatToggle && scanMode === 'document' && processingScan)}
                 onClick={() => void handleConfirm()}
                 className={`inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold text-white rounded-lg disabled:opacity-50 ${
-                  scanMode === 'document'
+                  showFormatToggle && scanMode === 'document'
                     ? 'bg-red-600 hover:bg-red-700'
                     : 'bg-emerald-600 hover:bg-emerald-700'
                 }`}
@@ -426,18 +500,38 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
                 ) : (
                   <Check className="w-4 h-4" />
                 )}
-                {scanMode === 'document'
-                  ? de
-                    ? 'Als PDF speichern'
-                    : 'PDF Olarak Kaydet'
-                  : de
-                    ? 'Als JPEG speichern'
-                    : 'JPEG Olarak Kaydet'}
+                {confirmLabel
+                  ? confirmLabel
+                  : scanMode === 'document'
+                    ? de
+                      ? 'Als PDF speichern'
+                      : 'PDF Olarak Kaydet'
+                    : de
+                      ? 'Als JPEG speichern'
+                      : 'JPEG Olarak Kaydet'}
               </button>
             </>
+          ) : sourceStep === 'choose' ? (
+            <div className="w-full flex justify-end">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg border border-slate-200"
+              >
+                {de ? 'Abbrechen' : 'İptal'}
+              </button>
+            </div>
           ) : (
             <>
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleBackToChooser}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-100"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{de ? 'Zurück' : 'Geri'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => galleryInputRef.current?.click()}
@@ -445,7 +539,7 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">
-                    {de ? 'Datei wählen' : 'Dosya Seç'}
+                    {de ? 'Datei' : 'Dosya'}
                   </span>
                 </button>
                 <button

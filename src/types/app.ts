@@ -264,6 +264,8 @@ export interface MemberAvatar {
 export interface InfoMessage {
   id: string;
   text: string;
+  imageDataUrl?: string;
+  mimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
   senderUid: string;
   senderName: string;
   senderRole: 'admin' | 'member';
