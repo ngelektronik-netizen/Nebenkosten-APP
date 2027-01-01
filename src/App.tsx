@@ -96,10 +96,27 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButto
 import { getCanonicalAppUrl } from './lib/appUrl';
 import { type Lang, useT } from './lib/i18n';
 import { deleteReceiptPhoto } from './lib/receipts';
+import {
+  ACTIVE_TAB_STORAGE_KEY,
+  SELECTED_YEAR_STORAGE_KEY,
+  getDefaultYears,
+  resolveFallbackSelectedYear,
+  resolveInitialActiveTab,
+  resolveInitialSelectedYear,
+} from './lib/yearSelection';
 
 type ActiveTab = 'nebenkosten' | 'waste' | 'kasse' | 'archiv' | 'info' | 'members';
 
-const DEFAULT_YEARS = [2024, 2025, 2026, 2027];
+const VALID_TABS: readonly ActiveTab[] = [
+  'nebenkosten',
+  'waste',
+  'kasse',
+  'archiv',
+  'info',
+  'members',
+];
+
+const DEFAULT_YEARS = getDefaultYears();
 
 function isUnlockFlagSet(key: string): boolean {
   try {
@@ -266,18 +283,52 @@ export default function App() {
   } | null>(null);
   const [wasteAlertDismissed, setWasteAlertDismissed] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('nebenkosten');
-  const [availableYears, setAvailableYears] = useState<number[]>([
-    2024, 2025, 2026, 2027,
-  ]);
-  const [selectedYear, setSelectedYear] = useState<number>(2026);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    if (typeof window === 'undefined') return 'nebenkosten';
+    try {
+      return resolveInitialActiveTab(
+        localStorage.getItem(ACTIVE_TAB_STORAGE_KEY),
+        VALID_TABS,
+        'nebenkosten'
+      );
+    } catch {
+      return 'nebenkosten';
+    }
+  });
+  const [availableYears, setAvailableYears] = useState<number[]>(DEFAULT_YEARS);
+  const [selectedYear, setSelectedYear] = useState<number>(() => {
+    if (typeof window === 'undefined') return resolveInitialSelectedYear(null);
+    try {
+      return resolveInitialSelectedYear(
+        localStorage.getItem(SELECTED_YEAR_STORAGE_KEY)
+      );
+    } catch {
+      return resolveInitialSelectedYear(null);
+    }
+  });
   const [selectedMonth, setSelectedMonth] = useState<number>(
     new Date().getMonth() + 1
   );
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(SELECTED_YEAR_STORAGE_KEY, String(selectedYear));
+    } catch {
+      // ignore storage errors in restricted webviews
+    }
+  }, [selectedYear]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+    } catch {
+      // ignore storage errors in restricted webviews
+    }
+  }, [activeTab]);
+
   const [building, setBuilding] = useState<BuildingConfig>(DEFAULT_BUILDING_CONFIG);
   const [yearData, setYearData] = useState<NebenkostenYearData>(() =>
-    createDefaultNebenkostenYear(2026)
+    createDefaultNebenkostenYear(selectedYear)
   );
   const [editingBlanko, setEditingBlanko] = useState(false);
   const [blankoData, setBlankoData] = useState<NebenkostenYearData>(() => ({
@@ -289,7 +340,7 @@ export default function App() {
     NebenkostenYearData[]
   >([]);
   const [calendarData, setCalendarData] = useState<WasteCalendarYearData>(() =>
-    createDefaultWasteCalendarYear(2026)
+    createDefaultWasteCalendarYear(selectedYear)
   );
   const [wasteEvents, setWasteEvents] = useState<WasteEvent[]>([]);
   const [kasseEntries, setKasseEntries] = useState<KasseEntry[]>([]);
@@ -759,7 +810,7 @@ export default function App() {
         const sorted = Array.from(set).sort((a, b) => a - b);
         if (sorted.length > 0) {
           setAvailableYears(sorted);
-          setSelectedYear((cur) => (sorted.includes(cur) ? cur : sorted[sorted.length - 1]));
+          setSelectedYear((cur) => resolveFallbackSelectedYear(cur, sorted));
         }
       } catch {
         // non-fatal, keep defaults
@@ -1418,8 +1469,9 @@ export default function App() {
     }
   };
 
-  const handleSyncNow = async (options?: { silent?: boolean }) => {
+  const handleSyncNow = async (options?: { silent?: boolean; skipSwUpdate?: boolean }) => {
     const silent = Boolean(options?.silent);
+    const skipSwUpdate = Boolean(options?.skipSwUpdate);
     if (syncing || !user || !hasAppAccess) return;
     setSyncing(true);
     if (!silent) {
@@ -1538,14 +1590,14 @@ export default function App() {
         setAllMemberPasscodes(pwMap);
       }
 
-      // Trigger service worker update check & clear stale Cache API entries if present
-      if (typeof window !== 'undefined') {
+      // Only trigger SW update check & cache cleanup on manual refresh (never on save/auto-sync)
+      if (!silent && !skipSwUpdate && typeof window !== 'undefined') {
         try {
           if ('serviceWorker' in navigator) {
             const regs = await navigator.serviceWorker.getRegistrations();
             await Promise.all(regs.map((r) => r.update()));
           }
-          if (!silent && 'caches' in window) {
+          if ('caches' in window) {
             const keys = await caches.keys();
             await Promise.all(keys.map((k) => caches.delete(k)));
           }
@@ -1617,6 +1669,12 @@ export default function App() {
   };
 
   const handleForceReloadApp = async () => {
+    try {
+      localStorage.setItem(SELECTED_YEAR_STORAGE_KEY, String(selectedYear));
+      localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+    } catch {
+      // ignore storage errors
+    }
     try {
       if (typeof window !== 'undefined' && 'caches' in window) {
         const keys = await caches.keys();
@@ -4044,7 +4102,7 @@ export default function App() {
                     if (globalSaveHandlerRef.current) {
                       await globalSaveHandlerRef.current();
                     }
-                    await handleSyncNow({ silent: false });
+                    await handleSyncNow({ silent: false, skipSwUpdate: true });
                     setGlobalSavedFlash(true);
                     window.setTimeout(() => setGlobalSavedFlash(false), 2000);
                   } finally {

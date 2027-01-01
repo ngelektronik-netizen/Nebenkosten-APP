@@ -7,7 +7,7 @@ import type {
 export const DEFAULT_BUILDING_CONFIG: BuildingConfig = {
   address: 'Pastor-Löh-Str. 37',
   city: 'Burscheid',
-  activeYear: 2026,
+  activeYear: Math.max(2026, new Date().getFullYear()),
   apartments: [
     {
       id: 'emre',

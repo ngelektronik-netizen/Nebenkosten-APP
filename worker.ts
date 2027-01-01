@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { fetchOfficialBavBurscheidSchedule } from './src/lib/bavBurscheid';
 
 interface Env {
   GEMINI_API_KEY?: string;
@@ -12,10 +13,6 @@ const invoiceSchema = { type: 'object', properties: {
   provider:{type:'string'}, category:{type:'string',enum:['abwasser','gas','hauptwasser','haushaltgebuehr','papiertonne','restmuell120','restmuell240','other']}, label:{type:'string'},
   documentType:{type:'string',enum:['monthly_abschlag','quarterly','guthaben','nachzahlung']}, amount:{type:'number'}, year:{type:'integer'}, kundennummer:{type:'string'}, iban:{type:'string'}, billingPeriod:{type:'string'}, summary:{type:'string'}
 }, required:['provider','category','label','documentType','amount','year','kundennummer','iban','billingPeriod','summary'] };
-const wasteSchema = { type:'object', properties: {
-  exactDatesFound:{type:'boolean'}, note:{type:'string'}, restmuellWeekday:{type:'integer'}, biotonneWeekday:{type:'integer'}, gelberSackWeekday:{type:'integer'}, papiertonneWeekday:{type:'integer'},
-  specificDates:{type:'array',items:{type:'object',properties:{date:{type:'string'},type:{type:'string',enum:['restmuell','biotonne','papiertonne','gelber_sack']}},required:['date','type']}}
-}, required:['exactDatesFound','note','restmuellWeekday','biotonneWeekday','gelberSackWeekday','papiertonneWeekday','specificDates'] };
 function aiFor(env:Env) { if(!env.GEMINI_API_KEY) throw new Error('Sunucuda GEMINI_API_KEY yapılandırılmamış.'); return new GoogleGenAI({apiKey:env.GEMINI_API_KEY,httpOptions:{headers:{'User-Agent':'aistudio-build'}}}); }
 async function githubStatus(env:Env) {
   const checkedAt=new Date().toISOString(), repo=(env.GITHUB_REPO||'ngelektronik-netizen/Nebenkosten-APP').trim(), branch=(env.GITHUB_BRANCH||'main').trim(), token=(env.GITHUB_TOKEN||'').trim();
@@ -35,12 +32,9 @@ async function analyzeInvoice(request:Request,env:Env) {
   const output=result.output_text?.trim(); return output?json(JSON.parse(output)):json({error:'Fatura okunamadı. Lütfen daha net bir fotoğraf yükleyin.'},502);
  } catch(e){return json({error:e instanceof Error?e.message:'Fatura analizi sırasında hata oluştu.'},500);}
 }
-async function wasteCalendar(request:Request,env:Env) {
- try { const {year,street}=await request.json() as {year?:number;street?:string}; const y=year||new Date().getFullYear(), s=street||'Pastor-Löh-Straße', ai=aiFor(env);
-  const search=await ai.interactions.create({model:'gemini-4-hydrogen',input:`Search for the official BAV (Bergischer Abfallwirtschaftsverband) waste collection schedule (Abfuhrkalender) for Stadt Burscheid, ${s} in year ${y}. Find the district or collection weekdays for Restmüll, Biotonne, Papiertonne, and Gelber Sack / Gelbe Tonne, and specific ${y} dates or rules on bavweb.de or burscheid.de.`,tools:[{type:'google_search'}],store:false});
-  const sources:Array<{url:string;title?:string}>=[]; for(const step of search.steps??[]) if(step.type==='model_output') for(const block of step.content??[]) if(block.type==='text') for(const ann of block.annotations??[]) if(ann.type==='url_citation'&&ann.url&&!sources.some(x=>x.url===ann.url)) sources.push({url:ann.url,title:ann.title});
-  const summary=search.output_text||''; const structured=await ai.interactions.create({model:'gemini-4-hydrogen',input:`Based on this search result about Stadt Burscheid (${s}) waste collection for ${y}:\n---\n${summary}\n---\nDetermine weekday pattern (Monday=1 to Friday=5) for Restmüll, Biotonne, Papiertonne, Gelber Sack. Include exact dates if found; otherwise state clearly in note whether dates were verified or an ICS download from BAV is recommended. Respond in JSON.`,store:false,response_format:{type:'text',mime_type:'application/json',schema:wasteSchema}});
-  return json({...JSON.parse(structured.output_text||'{}'),rawInfo:summary,sources,bavPortalUrl:'https://www.bavweb.de/Abfuhrkalender-und-Service/Abfuhrkalender/'});
+async function wasteCalendar(request:Request) {
+ try { const {year,street}=await request.json() as {year?:number;street?:string}; const y=typeof year==='number'&&Number.isFinite(year)?Math.round(year):new Date().getFullYear(), s=typeof street==='string'&&street.trim()?street.trim():'Pastor-Löh-Straße';
+  return json(await fetchOfficialBavBurscheidSchedule(y,s));
  } catch(e){return json({error:e instanceof Error?e.message:'Burscheid çöp takvimi alınamadı.'},500);}
 }
 export default { async fetch(request:Request,env:Env):Promise<Response> {
@@ -48,7 +42,7 @@ export default { async fetch(request:Request,env:Env):Promise<Response> {
  if(u.pathname==='/api/health')return json({ok:true});
  if(u.pathname==='/api/github-sync-status'&&request.method==='GET')return githubStatus(env);
  if(u.pathname==='/api/analyze-rechnung'&&request.method==='POST')return analyzeInvoice(request,env);
- if(u.pathname==='/api/burscheid-waste'&&request.method==='POST')return wasteCalendar(request,env);
+ if(u.pathname==='/api/burscheid-waste'&&request.method==='POST')return wasteCalendar(request);
  if(u.pathname==='/manifest.json'||u.pathname==='/sw.js'){const r=await env.ASSETS.fetch(request),h=new Headers(r.headers);h.set('Cache-Control','no-cache');if(u.pathname==='/manifest.json')h.set('Content-Type','application/manifest+json; charset=utf-8');else{h.set('Content-Type','application/javascript; charset=utf-8');h.set('Service-Worker-Allowed','/');}return new Response(r.body,{status:r.status,headers:h});}
  return env.ASSETS.fetch(request);
 } };

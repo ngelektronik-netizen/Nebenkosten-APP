@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
+import { fetchOfficialBavBurscheidSchedule } from './src/lib/bavBurscheid.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -367,103 +368,26 @@ Extract the exact billing details carefully:
   app.post('/api/burscheid-waste', async (req, res) => {
     try {
       const { year, street } = req.body as { year?: number; street?: string };
-      const targetYear = year || new Date().getFullYear();
-      const targetStreet = street || 'Pastor-Löh-Straße';
+      const targetYear =
+        typeof year === 'number' && Number.isFinite(year)
+          ? Math.round(year)
+          : new Date().getFullYear();
+      const targetStreet =
+        typeof street === 'string' && street.trim()
+          ? street.trim()
+          : 'Pastor-Löh-Straße';
 
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(500).json({
-          error: 'Sunucuda GEMINI_API_KEY yapılandırılmamış.',
-        });
-      }
-
-      const searchInteraction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: `Search for the official BAV (Bergischer Abfallwirtschaftsverband) waste collection schedule (Abfuhrkalender) for Stadt Burscheid, ${targetStreet} in year ${targetYear}. Find what Abfuhrbezirk or collection weekdays apply to Pastor-Löh-Straße in Burscheid for Restmüll, Biotonne, Papiertonne, and Gelber Sack / Gelbe Tonne, and list any specific ${targetYear} collection dates or rules found on bavweb.de or burscheid.de.`,
-        tools: [{ type: 'google_search' }],
-        store: false,
-      });
-
-      const sources: Array<{ url: string; title?: string }> = [];
-      for (const step of searchInteraction.steps ?? []) {
-        if (step.type === 'model_output') {
-          for (const block of step.content ?? []) {
-            if (block.type === 'text') {
-              for (const ann of block.annotations ?? []) {
-                if (ann.type === 'url_citation' && ann.url) {
-                  if (!sources.some((s) => s.url === ann.url)) {
-                    sources.push({ url: ann.url, title: ann.title });
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-
-      const searchSummary = searchInteraction.output_text || '';
-
-      const structuredInteraction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: `Based on this search result about Stadt Burscheid (${targetStreet}) waste collection for ${targetYear}:
----
-${searchSummary}
----
-Determine the collection weekday pattern (e.g., Monday=1, Tuesday=2, Wednesday=3, Thursday=4, Friday=5) and intervals for Restmüll, Biotonne, Papiertonne, and Gelber Sack in Burscheid (${targetStreet}). If exact dates were found in the search text, include them; otherwise infer the exact weekday pattern stated in the search result (or standard Burscheid BAV rhythm if only district/city info was found) and clearly indicate in "note" whether exact dates were verified or an ICS download from BAV is recommended for exact street-level dates.
-Respond in JSON.`,
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              exactDatesFound: { type: 'boolean' },
-              note: { type: 'string' },
-              restmuellWeekday: { type: 'integer' },
-              biotonneWeekday: { type: 'integer' },
-              gelberSackWeekday: { type: 'integer' },
-              papiertonneWeekday: { type: 'integer' },
-              specificDates: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    date: { type: 'string' },
-                    type: {
-                      type: 'string',
-                      enum: ['restmuell', 'biotonne', 'papiertonne', 'gelber_sack'],
-                    },
-                  },
-                  required: ['date', 'type'],
-                },
-              },
-            },
-            required: [
-              'exactDatesFound',
-              'note',
-              'restmuellWeekday',
-              'biotonneWeekday',
-              'gelberSackWeekday',
-              'papiertonneWeekday',
-              'specificDates',
-            ],
-          },
-        },
-      });
-
-      const structured = JSON.parse(structuredInteraction.output_text || '{}');
-
-      return res.json({
-        ...structured,
-        rawInfo: searchSummary,
-        sources,
-        bavPortalUrl:
-          'https://www.bavweb.de/Abfuhrkalender-und-Service/Abfuhrkalender/',
-      });
+      const result = await fetchOfficialBavBurscheidSchedule(
+        targetYear,
+        targetStreet
+      );
+      return res.json(result);
     } catch (error) {
       console.error('Burscheid waste fetch error:', error);
       const message =
-        error instanceof Error ? error.message : 'Burscheid çöp takvimi alınamadı.';
+        error instanceof Error
+          ? error.message
+          : 'Burscheid çöp takvimi alınamadı.';
       return res.status(500).json({ error: message });
     }
   });

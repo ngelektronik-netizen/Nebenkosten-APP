@@ -47,6 +47,11 @@ import {
   getWasteTypeShortLabel,
   parseBavIcsContent,
 } from '../lib/nrwCalendar';
+import { BAV_BURSCHEID_PORTAL_URL } from '../lib/bavBurscheid';
+import {
+  BAV_2027_PDF_PATH,
+  BAV_BURSCHEID_2027_BEZIRK_10,
+} from '../lib/bavBurscheidOfficial2027';
 import { type Lang, useT } from '../lib/i18n';
 import { ColorPopover, type ColorScope } from './ColorPopover';
 
@@ -474,6 +479,32 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
     });
   };
 
+  const applyVerified2027PdfSchedule = async () => {
+    const nextEvents: WasteEvent[] = BAV_BURSCHEID_2027_BEZIRK_10.map(
+      (d, idx) => ({
+        id: `bav_pdf2027_${d.type}_${d.date}_${idx}`,
+        date: d.date,
+        type: d.type,
+        label: d.label || WASTE_TYPE_META[d.type]?.shortLabel || d.type,
+      })
+    );
+    await onSaveEvents(
+      nextEvents,
+      'BAV Burscheid · Pastor-Löh-Str. (2027 · Bezirk 10)'
+    );
+    setFetchResultInfo({
+      note: isDe
+        ? `Offizieller BAV-Abfuhrkalender 2027 (Bezirk 10 · Pastor-Löh-Straße) geladen: ${nextEvents.length} Termine.`
+        : `Resmi BAV 2027 takvimi (Bezirk 10 · Pastor-Löh-Straße) yüklendi: ${nextEvents.length} tarih.`,
+      sources: [
+        {
+          url: BAV_BURSCHEID_PORTAL_URL,
+          title: 'BAV Burscheid Abfuhrkalender 2027 (Bezirk 10)',
+        },
+      ],
+    });
+  };
+
   const handleFetchBurscheid = async () => {
     if (!isAdmin) return;
     setFetchingBurscheid(true);
@@ -497,43 +528,53 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
         );
       }
 
-      let nextEvents: WasteEvent[] = [];
       if (
         data.exactDatesFound &&
         Array.isArray(data.specificDates) &&
         data.specificDates.length > 0
       ) {
-        nextEvents = data.specificDates.map(
-          (d: { date: string; type: WasteType }, idx: number) => ({
+        const nextEvents: WasteEvent[] = data.specificDates.map(
+          (d: { date: string; type: WasteType; label?: string }, idx: number) => ({
             id: `bav_${d.type}_${d.date}_${idx}`,
             date: d.date,
             type: d.type,
-            label: WASTE_TYPE_META[d.type]?.shortLabel || d.type,
+            label: d.label?.trim() || WASTE_TYPE_META[d.type]?.shortLabel || d.type,
           })
         );
+
+        await onSaveEvents(
+          nextEvents,
+          `BAV Burscheid · Pastor-Löh-Str. (${selectedYear}${selectedYear === 2027 ? ' · Bezirk 10' : ''})`
+        );
+        setFetchResultInfo({
+          note:
+            data.note ||
+            (isDe
+              ? 'Abfuhrkalender für Burscheid aktualisiert.'
+              : 'Burscheid çöp toplama takvimi güncellendi.'),
+          sources: data.sources || [],
+        });
+      } else if (selectedYear === 2027) {
+        await applyVerified2027PdfSchedule();
       } else {
-        nextEvents = generateBurscheidScheduleEvents(selectedYear, {
-          restmuellWeekday: data.restmuellWeekday || 2,
-          biotonneWeekday: data.biotonneWeekday || 2,
-          gelberSackWeekday: data.gelberSackWeekday || 4,
-          papiertonneWeekday: data.papiertonneWeekday || 5,
+        setFetchResultInfo({
+          note:
+            data.note ||
+            (isDe
+              ? 'Für dieses Jahr sind beim BAV noch keine Termine veröffentlicht.'
+              : 'Bu yıl için BAV sisteminde henüz tarih yayınlanmadı.'),
+          sources: data.sources || [],
         });
       }
-
-      await onSaveEvents(
-        nextEvents,
-        `Stadt Burscheid / BAV (${selectedYear})`
-      );
-
-      setFetchResultInfo({
-        note:
-          data.note ||
-          (isDe
-            ? 'Abfuhrkalender für Burscheid aktualisiert.'
-            : 'Burscheid çöp toplama takvimi güncellendi.'),
-        sources: data.sources || [],
-      });
     } catch (err) {
+      if (selectedYear === 2027) {
+        try {
+          await applyVerified2027PdfSchedule();
+          return;
+        } catch {
+          // fall through to show error below
+        }
+      }
       setFetchResultInfo({
         note:
           err instanceof Error
@@ -548,10 +589,13 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
     }
   };
 
-  // Auto-fetch Pastor-Löh-Str. 37 once when Admin views a year still using the generic default schedule
+  // Auto-fetch official BAV Burscheid dates for Pastor-Löh-Str. 37 once when a year still uses legacy/default schedule
   useEffect(() => {
     if (!isAdmin || fetchingBurscheid) return;
-    if (calendarData.sourceLabel !== 'Stadt Burscheid / BAV') return;
+    const isLegacySource =
+      calendarData.sourceLabel === 'Stadt Burscheid / BAV' ||
+      calendarData.sourceLabel === `Stadt Burscheid / BAV (${selectedYear})`;
+    if (!isLegacySource) return;
     if (autoFetchedYearsRef.current.has(selectedYear)) return;
     autoFetchedYearsRef.current.add(selectedYear);
     handleFetchBurscheid();
@@ -1181,14 +1225,16 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
                 type="button"
                 onClick={handleFetchBurscheid}
                 disabled={fetchingBurscheid}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-50"
               >
                 {fetchingBurscheid ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <DownloadCloud className="w-3.5 h-3.5" />
                 )}
-                {t.fetchBurscheidStreet}
+                {isDe
+                  ? `BAV ${selectedYear} · Pastor-Löh-Str. laden`
+                  : `BAV ${selectedYear} · Pastor-Löh-Str. Otomatik Çek`}
               </button>
 
               <input
@@ -1201,6 +1247,11 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
               <button
                 type="button"
                 onClick={() => icsInputRef.current?.click()}
+                title={
+                  isDe
+                    ? 'Nur für .ics-Kalenderdateien (kein PDF)'
+                    : 'Yalnızca .ics takvim dosyaları için (PDF değil)'
+                }
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50"
               >
                 <FileUp className="w-3.5 h-3.5" />
@@ -1208,7 +1259,17 @@ export const WasteCalendarPage: React.FC<WasteCalendarPageProps> = ({
               </button>
 
               <a
-                href="https://www.bavweb.de/Abfuhrkalender-und-Service/Abfuhrkalender/"
+                href={BAV_2027_PDF_PATH}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium bg-white border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50"
+              >
+                PDF 2027
+                <ExternalLink className="w-3 h-3" />
+              </a>
+
+              <a
+                href={BAV_BURSCHEID_PORTAL_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900"
